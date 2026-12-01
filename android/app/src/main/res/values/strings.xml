@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dhrishti</string>
+
+    <!-- Spoken phrases (keep short; English v1, translatable later) -->
+    <string name="say_app_started">Dhrishti started</string>
+    <string name="say_nav_started">Navigation started</string>
+    <string name="say_nav_stopped">Navigation stopped</string>
+    <string name="say_sensor_connected">Sensor connected</string>
+    <string name="say_sensor_disconnected">Sensor disconnected</string>
+    <string name="say_sensor_not_connected">Sensor not connected</string>
+    <string name="say_bt_permission">Bluetooth permission needed</string>
+    <string name="say_bt_permission_why">Dhrishti needs Bluetooth permission to connect to the chest sensor.</string>
+    <string name="say_bt_off">Please turn on Bluetooth</string>
+    <string name="say_location_off">Please turn on location</string>
+    <string name="say_fw_mismatch">Firmware version mismatch</string>
+
+    <!-- Screen -->
+    <string name="button_start">Start</string>
+    <string name="button_stop">Stop</string>
+    <string name="button_hint">Double-tap anywhere</string>
+    <string name="cd_start">Start navigation</string>
+    <string name="cd_stop">Stop navigation</string>
+    <string name="disclaimer">Dhrishti is an aid, not a replacement for a white cane or guide.</string>
+
+    <string name="status_sensor">Sensor: %1$s</string>
+    <string name="link_idle">stopped</string>
+    <string name="link_no_permission">Bluetooth permission needed</string>
+    <string name="link_bt_off">Bluetooth is off</string>
+    <string name="link_location_off">Location is off (needed for Bluetooth scan)</string>
+    <string name="link_scanning">searching…</string>
+    <string name="link_connecting">connecting…</string>
+    <string name="link_connected">connected · %1$d pkt/s · age %2$d ms</string>
+    <string name="link_stale">connected · no data for %1$d ms</string>
+    <string name="link_fw_mismatch">firmware version mismatch</string>
+
+    <string name="status_forward">Forward: L %1$s · C %2$s · R %3$s</string>
+    <string name="status_ground">Ground: %1$s · raw %2$s · avg %3$s</string>
+    <string name="status_body">Body: %1$s · %2$.1f° %3$s</string>
+    <string name="status_walking">· walking</string>
+    <string name="status_paused">· ground paused</string>
+    <string name="status_no_data">—</string>
+    <string name="mm">%1$d mm</string>
+</resources>

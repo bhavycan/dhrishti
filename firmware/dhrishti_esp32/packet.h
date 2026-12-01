@@ -1,0 +1,69 @@
+// Dhrishti sensor packet: the contract between firmware and app (plan §6.3).
+// 20 bytes, little-endian. If any field changes, bump PACKET_VERSION and
+// update android/.../ble/SensorPacket.kt + its unit test.
+#pragma once
+
+#include <stdint.h>
+#include <string.h>
+
+#define PACKET_VERSION 1
+#define PACKET_SIZE 20
+
+// flags (byte 2)
+#define FLAG_FWD_VALID     (1 << 0)
+#define FLAG_DOWN_VALID    (1 << 1)
+#define FLAG_MPU_VALID     (1 << 2)
+#define FLAG_GROUND_PAUSED (1 << 3)
+#define FLAG_WALKING       (1 << 4)
+
+enum GroundStatus : uint8_t {
+  GROUND_NORMAL = 0,
+  GROUND_RAISED = 1,
+  GROUND_DROP = 2,
+  GROUND_PAUSED = 3,
+  GROUND_INVALID = 4,
+  GROUND_NOT_ENOUGH_SAMPLES = 5,
+};
+
+enum Posture : uint8_t {
+  POSTURE_STANDING = 0,
+  POSTURE_FORWARD = 1,
+  POSTURE_BACKWARD = 2,
+  POSTURE_UNKNOWN = 3,
+};
+
+struct SensorPacketData {
+  uint8_t seq;
+  uint8_t flags;
+  uint8_t groundStatus;
+  uint16_t leftMm;       // 0 = no valid reading
+  uint16_t centerMm;     // 0 = no valid reading
+  uint16_t rightMm;      // 0 = no valid reading
+  uint16_t groundRawMm;  // 0 = invalid
+  uint16_t groundAvgMm;  // 0 = n/a
+  uint8_t posture;
+  uint8_t fwdAge10ms;    // age of forward reading / 10 ms, capped at 255
+  int16_t angleDeg10;    // bend angle from standing x10
+  uint16_t espMillis;    // millis() & 0xFFFF
+};
+
+static inline void putU16(uint8_t* b, int off, uint16_t v) {
+  b[off] = (uint8_t)(v & 0xFF);
+  b[off + 1] = (uint8_t)(v >> 8);
+}
+
+static inline void packSensorPacket(const SensorPacketData& d, uint8_t out[PACKET_SIZE]) {
+  out[0] = PACKET_VERSION;
+  out[1] = d.seq;
+  out[2] = d.flags;
+  out[3] = d.groundStatus;
+  putU16(out, 4, d.leftMm);
+  putU16(out, 6, d.centerMm);
+  putU16(out, 8, d.rightMm);
+  putU16(out, 10, d.groundRawMm);
+  putU16(out, 12, d.groundAvgMm);
+  out[14] = d.posture;
+  out[15] = d.fwdAge10ms;
+  putU16(out, 16, (uint16_t)d.angleDeg10);
+  putU16(out, 18, d.espMillis);
+}

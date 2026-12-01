@@ -1,0 +1,996 @@
+// =====================================================
+// Dhrishti chest sensor unit — ESP32 NodeMCU (38-pin)
+//
+// VL53L5CX 8x8 (forward) + VL53L1X (downward) + MPU6050 behind a TCA9548A
+// mux. Detection logic is from the original navigation sketch (zones, ground
+// averaging, bend pause, walking, posture); output is a 20-byte BLE notify
+// packet at 20 Hz (see packet.h and DHRISHTI_PLAN.md §6).
+//
+// Libraries: SparkFun VL53L5CX 1.0.x, Adafruit VL53L1X 3.x,
+//            NimBLE-Arduino 2.x (h2zero).
+// =====================================================
+
+#include <Wire.h>
+#include <SparkFun_VL53L5CX_Library.h>
+#include <Adafruit_VL53L1X.h>
+#include <NimBLEDevice.h>
+#include <math.h>
+
+#include "packet.h"
+
+// =====================================================
+// DEBUG
+// =====================================================
+
+// 1 = print one compact line per packet (bench test). Keep 0 for real use.
+#define DEBUG_SERIAL 0
+// 1 = print the forward 8x8 grid (wearer's view) once a second, to verify
+// FORWARD_MIRROR_X / FORWARD_ROW0_IS_TOP. Keep 0 for real use.
+#define DEBUG_GRID 0
+
+#if DEBUG_SERIAL || DEBUG_GRID
+#define DBG(...) Serial.printf(__VA_ARGS__)
+#else
+#define DBG(...) \
+  do { \
+  } while (0)
+#endif
+
+// =====================================================
+// PIN / BUS CONFIGURATION
+// =====================================================
+
+#define SDA_PIN 21
+#define SCL_PIN 22
+
+// 400 kHz: TCA9548A, VL53L5CX, VL53L1X and MPU6050 all support it.
+// If the bus is unstable on your wiring, set 100000.
+#define I2C_CLOCK_HZ 400000
+
+#define TCA_ADDR 0x70
+
+#define MPU_ADDR 0x68
+#define MPU_CHANNEL 0
+
+#define FORWARD_CHANNEL 1
+#define DOWNWARD_CHANNEL 2
+
+#define LPN_PIN 16
+
+// =====================================================
+// FORWARD SENSOR (VL53L5CX) SETTINGS
+// =====================================================
+
+#define FORWARD_RANGING_HZ 15         // max at 8x8
+#define FORWARD_MAX_MM 4000
+// The zone grid may be mirrored left/right relative to the wearer.
+// Verify: hand on the wearer's LEFT must show as LEFT.
+#define FORWARD_MIRROR_X 1
+// Whether grid row 0 is the TOP of the wearer's view (else it is the bottom).
+// Verify with DEBUG_GRID 1: hold a hand low in front of the sensor.
+#define FORWARD_ROW0_IS_TOP 1
+// Skip this many bottom rows (they see the floor). Tunable 0..3.
+#define FORWARD_IGNORE_BOTTOM_ROWS 1
+// A forward reading older than this marks fwdValid = 0.
+#define FORWARD_STALE_MS 300
+
+// Obstacle bands (kept from the original sketch; used for debug output only,
+// the app does its own banding).
+#define NEAR_MM 600
+#define MEDIUM_MM 1200
+
+// =====================================================
+// DOWNWARD SENSOR (VL53L1X) / GROUND DETECTION SETTINGS
+// =====================================================
+
+#define DOWNWARD_TIMING_BUDGET_MS 33
+#define DOWNWARD_INTERMEASUREMENT_MS 36  // must be >= timing budget
+#define DOWNWARD_STALE_MS 200
+
+#define GROUND_BASELINE 1600
+#define GROUND_TOLERANCE 150
+
+#define GROUND_RAISED_THRESHOLD (GROUND_BASELINE - GROUND_TOLERANCE)
+#define GROUND_DROP_THRESHOLD (GROUND_BASELINE + GROUND_TOLERANCE)
+
+#define AVERAGE_SAMPLES 3
+
+// =====================================================
+// BENDING AND STABILITY SETTINGS
+// =====================================================
+
+#define MPU_READ_INTERVAL 50
+#define MPU_STALE_MS 200
+
+#define BEND_ANGLE_THRESHOLD 20.0
+#define RETURN_ANGLE_THRESHOLD 5.0
+
+#define STABLE_TIME 1000
+
+#define ACCEL_FILTER_ALPHA 0.25
+
+// =====================================================
+// WALKING DETECTION SETTINGS
+// =====================================================
+
+#define WALKING_ACCEL_THRESHOLD 900
+#define WALKING_PULSE_INTERVAL 250
+#define WALKING_WINDOW 1500
+#define WALKING_MIN_PULSES 2
+#define WALKING_HOLD_TIME 1200
+
+// Movement detection thresholds
+#define ACTIVE_GYRO_THRESHOLD 12.0
+#define GYRO_STABLE_THRESHOLD 10.0
+#define ACTIVE_ACCEL_THRESHOLD 500.0
+
+// =====================================================
+// MPU6050 REFERENCE VALUES (from the 50-reading calibration)
+// =====================================================
+
+const float STANDING_X = -7940.00;
+const float STANDING_Y = -556.71;
+const float STANDING_Z = 977.53;
+
+const float FORWARD_X = -6052.47;
+const float FORWARD_Y = -790.59;
+const float FORWARD_Z = -5704.12;
+
+const float BACKWARD_X = -5240.25;
+const float BACKWARD_Y = -301.00;
+const float BACKWARD_Z = 5925.38;
+
+#define POSTURE_SIMILARITY_THRESHOLD 0.90
+
+// =====================================================
+// BLE SETTINGS
+// =====================================================
+
+#define BLE_DEVICE_NAME "Dhrishti-ESP32"
+#define SERVICE_UUID "8f1c0001-6b3a-4d2e-9a11-3c5e7a9b0000"
+#define SENSOR_CHAR_UUID "8f1c0002-6b3a-4d2e-9a11-3c5e7a9b0000"
+
+#define PACKET_INTERVAL_MS 50  // 20 Hz, sent whether or not data changed
+
+// Connection interval in 1.25 ms units: 6 = 7.5 ms, 12 = 15 ms.
+#define CONN_MIN_INTERVAL 6
+#define CONN_MAX_INTERVAL 12
+#define CONN_LATENCY 0
+#define CONN_TIMEOUT 200  // 10 ms units = 2 s
+
+// =====================================================
+// SENSOR OBJECTS
+// =====================================================
+
+SparkFun_VL53L5CX forwardSensor;
+VL53L5CX_ResultsData forwardData;
+
+Adafruit_VL53L1X downwardSensor;
+
+NimBLECharacteristic* sensorCharacteristic = nullptr;
+volatile bool bleConnected = false;
+
+// =====================================================
+// SENSOR STATUS / LATEST VALUES (what goes into the packet)
+// =====================================================
+
+bool mpuReady = false;
+bool forwardReady = false;
+bool downwardReady = false;
+
+unsigned long lastMPURead = 0;
+unsigned long lastMPUSuccess = 0;
+
+uint16_t zoneLeftMm = 0;
+uint16_t zoneCenterMm = 0;
+uint16_t zoneRightMm = 0;
+unsigned long lastForwardFrame = 0;
+bool haveForwardFrame = false;
+
+uint16_t groundRawMm = 0;
+uint16_t groundAvgMm = 0;
+GroundStatus groundClass = GROUND_NOT_ENOUGH_SAMPLES;
+unsigned long lastDownwardValid = 0;
+bool haveDownwardValid = false;
+
+Posture currentPosture = POSTURE_UNKNOWN;
+float currentAngle = 0;
+
+unsigned long lastPacketSent = 0;
+uint8_t packetSeq = 0;
+
+#if DEBUG_SERIAL
+uint16_t forwardFramesThisSecond = 0;
+uint16_t forwardHz = 0;
+unsigned long forwardHzWindowStart = 0;
+#endif
+
+// =====================================================
+// GROUND FILTER
+// =====================================================
+
+int groundReadings[AVERAGE_SAMPLES] = { 0 };
+
+int groundIndex = 0;
+int groundCount = 0;
+
+// =====================================================
+// ACCELEROMETER FILTER
+// =====================================================
+
+float filteredAX = 0;
+float filteredAY = 0;
+float filteredAZ = 0;
+
+bool accelFilterInitialized = false;
+
+// =====================================================
+// WALKING DETECTION VARIABLES
+// =====================================================
+
+float accelMagnitudeBaseline = 0;
+
+bool magnitudeBaselineInitialized = false;
+
+int walkingPulseCount = 0;
+
+unsigned long walkingWindowStart = 0;
+unsigned long lastWalkingPulse = 0;
+
+bool walkingPulseArmed = true;
+bool walkingDetected = false;
+
+// =====================================================
+// GROUND PAUSE VARIABLES
+// =====================================================
+
+bool groundDetectionPaused = false;
+
+unsigned long stableStartTime = 0;
+
+// =====================================================
+// BLE CALLBACKS
+// =====================================================
+
+class ServerCallbacks : public NimBLEServerCallbacks {
+  void onConnect(NimBLEServer* server, NimBLEConnInfo& connInfo) override {
+    bleConnected = true;
+    // Ask for a short connection interval; the phone also requests HIGH priority.
+    server->updateConnParams(connInfo.getConnHandle(),
+                             CONN_MIN_INTERVAL, CONN_MAX_INTERVAL,
+                             CONN_LATENCY, CONN_TIMEOUT);
+  }
+
+  void onDisconnect(NimBLEServer* server, NimBLEConnInfo& connInfo, int reason) override {
+    bleConnected = server->getConnectedCount() > 0;
+    // advertiseOnDisconnect(true) restarts advertising; make sure anyway.
+    NimBLEDevice::getAdvertising()->start();
+  }
+};
+
+void initializeBLE() {
+  NimBLEDevice::init(BLE_DEVICE_NAME);
+
+  NimBLEServer* server = NimBLEDevice::createServer();
+  server->setCallbacks(new ServerCallbacks());
+  server->advertiseOnDisconnect(true);
+
+  NimBLEService* service = server->createService(SERVICE_UUID);
+  sensorCharacteristic = service->createCharacteristic(
+    SENSOR_CHAR_UUID,
+    NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
+  // NimBLE 2.x: the GATT server (and its services) start when advertising starts.
+
+  // A 128-bit UUID plus the name do not fit in 31 bytes: UUID goes in the
+  // advertisement (the app scans by it), the name in the scan response.
+  NimBLEAdvertisementData advData;
+  advData.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
+  advData.setCompleteServices(NimBLEUUID(SERVICE_UUID));
+
+  NimBLEAdvertisementData scanData;
+  scanData.setName(BLE_DEVICE_NAME);
+
+  NimBLEAdvertising* advertising = NimBLEDevice::getAdvertising();
+  advertising->setAdvertisementData(advData);
+  advertising->setScanResponseData(scanData);
+  advertising->start();
+
+  Serial.println("BLE advertising as " BLE_DEVICE_NAME);
+}
+
+// =====================================================
+// MUX FUNCTIONS
+// =====================================================
+
+bool selectMuxChannel(uint8_t channel) {
+  Wire.beginTransmission(TCA_ADDR);
+  Wire.write(1 << channel);
+  return Wire.endTransmission() == 0;
+}
+
+void disableMux() {
+  Wire.beginTransmission(TCA_ADDR);
+  Wire.write(0x00);
+  Wire.endTransmission();
+}
+
+// =====================================================
+// RESET GROUND FILTER
+// =====================================================
+
+void resetGroundFilter() {
+  groundIndex = 0;
+  groundCount = 0;
+  groundAvgMm = 0;
+  groundClass = GROUND_NOT_ENOUGH_SAMPLES;
+
+  for (int i = 0; i < AVERAGE_SAMPLES; i++) {
+    groundReadings[i] = 0;
+  }
+}
+
+// =====================================================
+// MPU6050 INITIALIZATION
+// =====================================================
+
+bool writeMPURegister(byte reg, byte value) {
+  Wire.beginTransmission(MPU_ADDR);
+  Wire.write(reg);
+  Wire.write(value);
+  return Wire.endTransmission() == 0;
+}
+
+bool initializeMPU() {
+  Serial.println("Initializing MPU6050...");
+
+  if (!selectMuxChannel(MPU_CHANNEL)) {
+    Serial.println("MPU MUX selection failed!");
+    return false;
+  }
+
+  delay(20);
+
+  if (!writeMPURegister(0x6B, 0x00)) {
+    Serial.println("MPU wake-up failed!");
+    return false;
+  }
+
+  delay(100);
+
+  writeMPURegister(0x1C, 0x08);  // Accelerometer +/- 4G
+  writeMPURegister(0x1B, 0x08);  // Gyroscope +/- 500 deg/s
+  writeMPURegister(0x1A, 0x04);  // Digital low-pass filter
+
+  Serial.println("MPU6050 initialized!");
+  return true;
+}
+
+// =====================================================
+// MPU READ HELPER
+// =====================================================
+
+int16_t readMPUValue() {
+  uint8_t highByte = Wire.read();
+  uint8_t lowByte = Wire.read();
+  return (int16_t)((highByte << 8) | lowByte);
+}
+
+// =====================================================
+// POSTURE SIMILARITY / CLASSIFICATION
+// =====================================================
+
+float calculateSimilarity(float ax, float ay, float az,
+                          float rx, float ry, float rz) {
+  float actualMagnitude = sqrt(ax * ax + ay * ay + az * az);
+  float referenceMagnitude = sqrt(rx * rx + ry * ry + rz * rz);
+
+  if (actualMagnitude == 0 || referenceMagnitude == 0) {
+    return -1;
+  }
+
+  float dotProduct = ax * rx + ay * ry + az * rz;
+  return dotProduct / (actualMagnitude * referenceMagnitude);
+}
+
+Posture classifyPosture(int16_t ax, int16_t ay, int16_t az) {
+  float standingSimilarity = calculateSimilarity(ax, ay, az, STANDING_X, STANDING_Y, STANDING_Z);
+  float forwardSimilarity = calculateSimilarity(ax, ay, az, FORWARD_X, FORWARD_Y, FORWARD_Z);
+  float backwardSimilarity = calculateSimilarity(ax, ay, az, BACKWARD_X, BACKWARD_Y, BACKWARD_Z);
+
+  float highest = standingSimilarity;
+  Posture posture = POSTURE_STANDING;
+
+  if (forwardSimilarity > highest) {
+    highest = forwardSimilarity;
+    posture = POSTURE_FORWARD;
+  }
+
+  if (backwardSimilarity > highest) {
+    highest = backwardSimilarity;
+    posture = POSTURE_BACKWARD;
+  }
+
+  if (highest < POSTURE_SIMILARITY_THRESHOLD) {
+    return POSTURE_UNKNOWN;
+  }
+
+  return posture;
+}
+
+// =====================================================
+// ANGLE CHANGE FROM STANDING
+// =====================================================
+
+float calculateAngleFromStanding(float ax, float ay, float az) {
+  float actualMagnitude = sqrt(ax * ax + ay * ay + az * az);
+  float referenceMagnitude = sqrt(STANDING_X * STANDING_X + STANDING_Y * STANDING_Y + STANDING_Z * STANDING_Z);
+
+  if (actualMagnitude < 1 || referenceMagnitude < 1) {
+    return 0;
+  }
+
+  float dotProduct = ax * STANDING_X + ay * STANDING_Y + az * STANDING_Z;
+  float cosine = dotProduct / (actualMagnitude * referenceMagnitude);
+  cosine = constrain(cosine, -1.0, 1.0);
+
+  return acos(cosine) * 180.0 / PI;
+}
+
+// =====================================================
+// WALKING DETECTION
+// =====================================================
+
+bool detectWalking(int16_t ax, int16_t ay, int16_t az) {
+  unsigned long currentTime = millis();
+
+  float accelMagnitude = sqrt((float)ax * ax + (float)ay * ay + (float)az * az);
+
+  if (!magnitudeBaselineInitialized) {
+    accelMagnitudeBaseline = accelMagnitude;
+    magnitudeBaselineInitialized = true;
+    walkingWindowStart = currentTime;
+    return false;
+  }
+
+  // Track slowly changing gravity baseline
+  accelMagnitudeBaseline += 0.02 * (accelMagnitude - accelMagnitudeBaseline);
+
+  float accelerationChange = fabs(accelMagnitude - accelMagnitudeBaseline);
+
+  // Rearm pulse detector after acceleration settles
+  if (accelerationChange < WALKING_ACCEL_THRESHOLD * 0.5) {
+    walkingPulseArmed = true;
+  }
+
+  // Detect a new walking pulse
+  if (accelerationChange > WALKING_ACCEL_THRESHOLD && walkingPulseArmed && currentTime - lastWalkingPulse >= WALKING_PULSE_INTERVAL) {
+    walkingPulseCount++;
+    lastWalkingPulse = currentTime;
+    walkingPulseArmed = false;
+  }
+
+  // Reset pulse counting window
+  if (currentTime - walkingWindowStart >= WALKING_WINDOW) {
+    walkingPulseCount = 0;
+    walkingWindowStart = currentTime;
+  }
+
+  walkingDetected = walkingPulseCount >= WALKING_MIN_PULSES && lastWalkingPulse > 0 && currentTime - lastWalkingPulse < WALKING_HOLD_TIME;
+
+  return walkingDetected;
+}
+
+// =====================================================
+// GROUND PAUSE CONTROL
+// =====================================================
+
+void updateGroundPause(float angleChange, float gyroMagnitude,
+                       float accelerationChange, bool isWalking) {
+  // Any detected movement protects ground detection
+  bool activeMovement = gyroMagnitude > ACTIVE_GYRO_THRESHOLD || accelerationChange > ACTIVE_ACCEL_THRESHOLD;
+
+  // Walking or movement has priority
+  if (isWalking || activeMovement) {
+    if (groundDetectionPaused) {
+      DBG("GROUND RESUMED (movement)\n");
+      resetGroundFilter();
+      groundDetectionPaused = false;
+    }
+    stableStartTime = 0;
+    return;
+  }
+
+  // Pause only if stationary and bent
+  bool bendingDetected = angleChange > BEND_ANGLE_THRESHOLD;
+
+  if (!groundDetectionPaused && bendingDetected) {
+    groundDetectionPaused = true;
+    stableStartTime = 0;
+    DBG("GROUND PAUSED (bending while stationary)\n");
+  }
+
+  // Check return to standing
+  if (groundDetectionPaused) {
+    bool stablePosture = angleChange < RETURN_ANGLE_THRESHOLD && gyroMagnitude < GYRO_STABLE_THRESHOLD;
+
+    if (stablePosture) {
+      if (stableStartTime == 0) {
+        stableStartTime = millis();
+      }
+
+      if (millis() - stableStartTime >= STABLE_TIME) {
+        groundDetectionPaused = false;
+        resetGroundFilter();
+        stableStartTime = 0;
+        DBG("GROUND RESUMED (posture stable)\n");
+      }
+    } else {
+      stableStartTime = 0;
+    }
+  }
+}
+
+// =====================================================
+// MPU6050 READING
+// =====================================================
+
+void readMPU6050() {
+  if (!selectMuxChannel(MPU_CHANNEL)) {
+    DBG("MPU channel selection failed\n");
+    return;
+  }
+
+  Wire.beginTransmission(MPU_ADDR);
+  Wire.write(0x3B);
+
+  if (Wire.endTransmission(false) != 0) {
+    DBG("MPU register selection failed\n");
+    return;
+  }
+
+  uint8_t received = Wire.requestFrom(MPU_ADDR, (uint8_t)14, (uint8_t) true);
+
+  if (received != 14) {
+    DBG("MPU reading failed\n");
+    while (Wire.available()) {
+      Wire.read();
+    }
+    return;
+  }
+
+  int16_t ax = readMPUValue();
+  int16_t ay = readMPUValue();
+  int16_t az = readMPUValue();
+
+  readMPUValue();  // temperature, unused
+
+  int16_t gx = readMPUValue();
+  int16_t gy = readMPUValue();
+  int16_t gz = readMPUValue();
+
+  // Filter accelerometer
+  if (!accelFilterInitialized) {
+    filteredAX = ax;
+    filteredAY = ay;
+    filteredAZ = az;
+    accelFilterInitialized = true;
+  } else {
+    filteredAX += ACCEL_FILTER_ALPHA * (ax - filteredAX);
+    filteredAY += ACCEL_FILTER_ALPHA * (ay - filteredAY);
+    filteredAZ += ACCEL_FILTER_ALPHA * (az - filteredAZ);
+  }
+
+  float angleChange = calculateAngleFromStanding(filteredAX, filteredAY, filteredAZ);
+
+  float gyroX = gx / 65.5;
+  float gyroY = gy / 65.5;
+  float gyroZ = gz / 65.5;
+  float gyroMagnitude = sqrt(gyroX * gyroX + gyroY * gyroY + gyroZ * gyroZ);
+
+  bool isWalking = detectWalking(ax, ay, az);
+
+  float accelMagnitude = sqrt((float)ax * ax + (float)ay * ay + (float)az * az);
+  float accelerationChange = 0;
+  if (magnitudeBaselineInitialized) {
+    accelerationChange = fabs(accelMagnitude - accelMagnitudeBaseline);
+  }
+
+  updateGroundPause(angleChange, gyroMagnitude, accelerationChange, isWalking);
+
+  currentAngle = angleChange;
+  currentPosture = classifyPosture(ax, ay, az);
+  lastMPUSuccess = millis();
+}
+
+// =====================================================
+// FORWARD VL53L5CX INITIALIZATION
+// =====================================================
+
+bool initializeForwardSensor() {
+  Serial.println("Initializing Forward VL53L5CX (firmware upload, a few seconds)...");
+
+  if (!selectMuxChannel(FORWARD_CHANNEL)) {
+    Serial.println("Forward MUX selection failed!");
+    return false;
+  }
+
+  pinMode(LPN_PIN, OUTPUT);
+  digitalWrite(LPN_PIN, LOW);
+  delay(10);
+  digitalWrite(LPN_PIN, HIGH);
+  delay(100);
+
+  // ESP32 Wire buffer is 128 bytes: bigger chunks = faster firmware upload/reads.
+  forwardSensor.setWireMaxPacketSize(128);
+
+  if (!forwardSensor.begin()) {
+    Serial.println("Forward VL53L5CX not detected!");
+    return false;
+  }
+
+  if (!forwardSensor.setResolution(64)) {
+    Serial.println("Forward setResolution(64) failed!");
+    return false;
+  }
+
+  // The default ranging frequency is ~1 Hz; 15 Hz is the max at 8x8.
+  if (!forwardSensor.setRangingFrequency(FORWARD_RANGING_HZ)) {
+    Serial.println("Forward setRangingFrequency failed!");
+    return false;
+  }
+
+  if (!forwardSensor.startRanging()) {
+    Serial.println("Forward ranging failed!");
+    return false;
+  }
+
+  Serial.println("Forward VL53L5CX ready!");
+  return true;
+}
+
+// =====================================================
+// FORWARD VL53L5CX READING
+// =====================================================
+
+// Tracks the two smallest valid readings in a zone group.
+struct TwoSmallest {
+  uint16_t a = 0xFFFF;  // smallest
+  uint16_t b = 0xFFFF;  // second smallest
+
+  void add(uint16_t v) {
+    if (v < a) {
+      b = a;
+      a = v;
+    } else if (v < b) {
+      b = v;
+    }
+  }
+
+  // Robust minimum: second-smallest, so a single noisy pixel can't trigger an
+  // alarm; smallest if only one zone is valid; 0 if none.
+  uint16_t robustMin() const {
+    if (a == 0xFFFF) return 0;
+    if (b == 0xFFFF) return a;
+    return b;
+  }
+};
+
+// Row index in the wearer's view: 0 = top, 7 = bottom.
+static inline int viewRow(int gridRow) {
+#if FORWARD_ROW0_IS_TOP
+  return gridRow;
+#else
+  return 7 - gridRow;
+#endif
+}
+
+// Column index in the wearer's view: 0 = wearer's left, 7 = wearer's right.
+static inline int viewCol(int gridCol) {
+#if FORWARD_MIRROR_X
+  return 7 - gridCol;
+#else
+  return gridCol;
+#endif
+}
+
+static inline bool zoneValid(int index) {
+  uint8_t status = forwardData.target_status[index];
+  int distance = forwardData.distance_mm[index];
+  return (status == 5 || status == 9) && distance > 0 && distance < FORWARD_MAX_MM;
+}
+
+#if DEBUG_GRID
+unsigned long lastGridPrint = 0;
+
+void printForwardGrid() {
+  if (millis() - lastGridPrint < 1000) return;
+  lastGridPrint = millis();
+
+  // Rebuild the grid in the wearer's view: [row 0 = top][col 0 = left].
+  int view[8][8];
+  for (int row = 0; row < 8; row++) {
+    for (int col = 0; col < 8; col++) {
+      int index = row * 8 + col;
+      view[viewRow(row)][viewCol(col)] = zoneValid(index) ? forwardData.distance_mm[index] : -1;
+    }
+  }
+
+  Serial.println("--- forward grid, wearer's view (top row first, LEFT on the left) ---");
+  for (int r = 0; r < 8; r++) {
+    for (int c = 0; c < 8; c++) {
+      if (view[r][c] < 0) Serial.print("    . ");
+      else Serial.printf("%5d ", view[r][c]);
+    }
+    if (r >= 8 - FORWARD_IGNORE_BOTTOM_ROWS) Serial.print(" (ignored)");
+    Serial.println();
+  }
+}
+#endif
+
+void readForwardSensor() {
+  if (!selectMuxChannel(FORWARD_CHANNEL)) {
+    DBG("Forward channel selection failed\n");
+    return;
+  }
+
+  if (!forwardSensor.isDataReady()) return;
+  if (!forwardSensor.getRangingData(&forwardData)) return;
+
+  TwoSmallest left, center, right;
+
+  for (int row = 0; row < 8; row++) {
+    // Skip rows that see the floor.
+    if (viewRow(row) >= 8 - FORWARD_IGNORE_BOTTOM_ROWS) continue;
+
+    for (int col = 0; col < 8; col++) {
+      int index = row * 8 + col;
+      if (!zoneValid(index)) continue;
+
+      uint16_t distance = (uint16_t)forwardData.distance_mm[index];
+      int c = viewCol(col);
+
+      if (c <= 2) left.add(distance);
+      else if (c <= 4) center.add(distance);
+      else right.add(distance);
+    }
+  }
+
+  zoneLeftMm = left.robustMin();
+  zoneCenterMm = center.robustMin();
+  zoneRightMm = right.robustMin();
+  lastForwardFrame = millis();
+  haveForwardFrame = true;
+
+#if DEBUG_SERIAL
+  forwardFramesThisSecond++;
+#endif
+#if DEBUG_GRID
+  printForwardGrid();
+#endif
+}
+
+// =====================================================
+// DOWNWARD VL53L1X INITIALIZATION
+// =====================================================
+
+bool initializeDownwardSensor() {
+  Serial.println("Initializing Downward VL53L1X...");
+
+  if (!selectMuxChannel(DOWNWARD_CHANNEL)) {
+    Serial.println("Downward MUX selection failed!");
+    return false;
+  }
+
+  if (!downwardSensor.begin(0x29, &Wire, false)) {
+    Serial.println("Downward VL53L1X not detected!");
+    return false;
+  }
+
+  if (!downwardSensor.setTimingBudget(DOWNWARD_TIMING_BUDGET_MS)) {
+    Serial.println("Downward setTimingBudget failed (continuing with default)");
+  }
+
+  // The timing budget alone doesn't set the rate: the inter-measurement period
+  // does (it must be >= the budget). ~28 Hz with 36 ms.
+  if (downwardSensor.VL53L1X_SetInterMeasurementInMs(DOWNWARD_INTERMEASUREMENT_MS) != 0) {
+    Serial.println("Downward inter-measurement period failed (continuing with default)");
+  }
+
+  if (!downwardSensor.startRanging()) {
+    Serial.println("Downward ranging failed!");
+    return false;
+  }
+
+  Serial.println("Downward VL53L1X ready!");
+  return true;
+}
+
+// =====================================================
+// GROUND AVERAGE / CLASSIFICATION
+// =====================================================
+
+int calculateGroundAverage() {
+  if (groundCount == 0) return 0;
+
+  long total = 0;
+  for (int i = 0; i < groundCount; i++) {
+    total += groundReadings[i];
+  }
+  return total / groundCount;
+}
+
+GroundStatus classifyGround(int distance) {
+  if (distance < GROUND_RAISED_THRESHOLD) return GROUND_RAISED;
+  if (distance > GROUND_DROP_THRESHOLD) return GROUND_DROP;
+  return GROUND_NORMAL;
+}
+
+// =====================================================
+// DOWNWARD SENSOR READING
+// =====================================================
+
+void readDownwardSensor() {
+  if (!selectMuxChannel(DOWNWARD_CHANNEL)) {
+    DBG("Downward channel selection failed\n");
+    return;
+  }
+
+  if (!downwardSensor.dataReady()) return;
+
+  int16_t distance = downwardSensor.distance();
+  downwardSensor.clearInterrupt();
+
+  if (distance <= 0 || distance >= 4000) {
+    groundRawMm = 0;
+    haveDownwardValid = false;
+    if (!groundDetectionPaused) {
+      resetGroundFilter();
+    }
+    return;
+  }
+
+  // Raw distance is always reported, even when paused.
+  groundRawMm = (uint16_t)distance;
+  lastDownwardValid = millis();
+  haveDownwardValid = true;
+
+  // While paused, do not collect or classify.
+  if (groundDetectionPaused) return;
+
+  groundReadings[groundIndex] = distance;
+  groundIndex = (groundIndex + 1) % AVERAGE_SAMPLES;
+  if (groundCount < AVERAGE_SAMPLES) {
+    groundCount++;
+  }
+
+  groundAvgMm = (uint16_t)calculateGroundAverage();
+  groundClass = groundCount < AVERAGE_SAMPLES ? GROUND_NOT_ENOUGH_SAMPLES : classifyGround(groundAvgMm);
+}
+
+// =====================================================
+// PACKET
+// =====================================================
+
+void sendPacket() {
+  unsigned long now = millis();
+
+  bool fwdValid = forwardReady && haveForwardFrame && now - lastForwardFrame <= FORWARD_STALE_MS;
+  bool downValid = downwardReady && haveDownwardValid && now - lastDownwardValid <= DOWNWARD_STALE_MS;
+  bool mpuValid = mpuReady && lastMPUSuccess > 0 && now - lastMPUSuccess <= MPU_STALE_MS;
+
+  SensorPacketData d;
+  d.seq = packetSeq++;
+
+  d.flags = 0;
+  if (fwdValid) d.flags |= FLAG_FWD_VALID;
+  if (downValid) d.flags |= FLAG_DOWN_VALID;
+  if (mpuValid) d.flags |= FLAG_MPU_VALID;
+  if (groundDetectionPaused) d.flags |= FLAG_GROUND_PAUSED;
+  if (walkingDetected) d.flags |= FLAG_WALKING;
+
+  if (groundDetectionPaused) d.groundStatus = GROUND_PAUSED;
+  else if (!downValid) d.groundStatus = GROUND_INVALID;
+  else d.groundStatus = groundClass;
+
+  d.leftMm = fwdValid ? zoneLeftMm : 0;
+  d.centerMm = fwdValid ? zoneCenterMm : 0;
+  d.rightMm = fwdValid ? zoneRightMm : 0;
+
+  d.groundRawMm = downValid ? groundRawMm : 0;
+  d.groundAvgMm = (downValid && !groundDetectionPaused) ? groundAvgMm : 0;
+
+  d.posture = mpuValid ? currentPosture : POSTURE_UNKNOWN;
+
+  unsigned long fwdAge = haveForwardFrame ? (now - lastForwardFrame) / 10 : 255;
+  d.fwdAge10ms = fwdAge > 255 ? 255 : (uint8_t)fwdAge;
+
+  d.angleDeg10 = mpuValid ? (int16_t)lroundf(currentAngle * 10.0f) : 0;
+  d.espMillis = (uint16_t)(now & 0xFFFF);
+
+  uint8_t buffer[PACKET_SIZE];
+  packSensorPacket(d, buffer);
+
+  sensorCharacteristic->setValue(buffer, PACKET_SIZE);
+  if (bleConnected) {
+    sensorCharacteristic->notify();
+  }
+
+#if DEBUG_SERIAL
+  if (now - forwardHzWindowStart >= 1000) {
+    forwardHz = forwardFramesThisSecond;
+    forwardFramesThisSecond = 0;
+    forwardHzWindowStart = now;
+  }
+  Serial.printf("seq=%3u L=%4u C=%4u R=%4u gRaw=%4u gAvg=%4u gs=%u fl=0x%02X post=%u ang=%5.1f fwdAge=%3ums fwdHz=%2u ble=%d t=%lu\n",
+                d.seq, d.leftMm, d.centerMm, d.rightMm, d.groundRawMm, d.groundAvgMm,
+                d.groundStatus, d.flags, d.posture, d.angleDeg10 / 10.0f,
+                (unsigned)d.fwdAge10ms * 10, forwardHz, bleConnected ? 1 : 0, now);
+#endif
+}
+
+// =====================================================
+// SETUP
+// =====================================================
+
+void setup() {
+  Serial.begin(115200);
+  delay(500);
+
+  Serial.println();
+  Serial.println("==================================");
+  Serial.println(" DHRISHTI SENSOR UNIT STARTING    ");
+  Serial.println("==================================");
+
+  Wire.begin(SDA_PIN, SCL_PIN);
+  Wire.setClock(I2C_CLOCK_HZ);
+  delay(100);
+
+  forwardReady = initializeForwardSensor();
+  downwardReady = initializeDownwardSensor();
+  mpuReady = initializeMPU();
+
+  disableMux();
+
+  Serial.printf("Forward VL53L5CX: %s\n", forwardReady ? "READY" : "FAILED");
+  Serial.printf("Downward VL53L1X: %s\n", downwardReady ? "READY" : "FAILED");
+  Serial.printf("MPU6050:          %s\n", mpuReady ? "READY" : "FAILED");
+  Serial.printf("I2C clock: %d Hz, packet v%d, %d ms interval\n", I2C_CLOCK_HZ, PACKET_VERSION, PACKET_INTERVAL_MS);
+
+  // BLE starts even if a sensor failed: the packet's valid flags tell the app.
+  initializeBLE();
+
+  lastPacketSent = millis();
+  Serial.println("Dhrishti running.");
+}
+
+// =====================================================
+// MAIN LOOP (non-blocking)
+// =====================================================
+
+void loop() {
+  // Forward obstacle detection ALWAYS runs
+  if (forwardReady) {
+    readForwardSensor();
+  }
+
+  // Downward sensor keeps collecting; classification pauses only when bending.
+  if (downwardReady) {
+    readDownwardSensor();
+  }
+
+  if (mpuReady && millis() - lastMPURead >= MPU_READ_INTERVAL) {
+    lastMPURead = millis();
+    readMPU6050();
+  }
+
+  // 20 Hz packet, also a heartbeat.
+  unsigned long now = millis();
+  if (now - lastPacketSent >= PACKET_INTERVAL_MS) {
+    lastPacketSent += PACKET_INTERVAL_MS;
+    // If the loop fell behind (e.g. a slow I2C read), don't burst to catch up.
+    if (now - lastPacketSent >= PACKET_INTERVAL_MS) {
+      lastPacketSent = now;
+    }
+    sendPacket();
+  }
+}

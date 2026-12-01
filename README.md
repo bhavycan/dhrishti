@@ -1,0 +1,50 @@
+# Dhrishti
+
+A chest-worn navigation aid for visually impaired people: an ESP32 sensor unit
+(VL53L5CX forward depth, VL53L1X downward, MPU6050) streams to an Android app over
+BLE. The app runs YOLO on the phone camera and gives stereo proximity tones plus
+short English speech.
+
+> **Dhrishti is an aid, not a replacement for a white cane or guide.**
+
+Design & build plan: [`DHRISHTI_PLAN.md`](DHRISHTI_PLAN.md) · decisions: [`docs/DECISIONS.md`](docs/DECISIONS.md) ·
+tester steps: [`docs/HARDWARE_TESTS.md`](docs/HARDWARE_TESTS.md)
+
+## Layout
+
+```
+firmware/dhrishti_esp32/   Arduino sketch (ESP32) + packet.h (BLE packet contract)
+android/                   Android app (Kotlin, Compose), package com.dhrishti.app
+docs/                      decisions, hardware/field test steps
+model/                     YOLO export script (Day 2)
+```
+
+## Status
+
+| Day | Milestone | State |
+|---|---|---|
+| 1 | Phone shows live L/C/R + ground distances | Code done; builds and tests pass; **awaiting hardware test** |
+| 2 | YOLO boxes on screen ≥ 15 fps | — |
+| 3 | Tones + speech | — |
+| 4 | End-to-end walking demo | — |
+| 5 | Demo-ready | — |
+
+## Build
+
+**Firmware:** Arduino IDE, board *ESP32 Dev Module*, libraries SparkFun VL53L5CX, Adafruit VL53L1X,
+NimBLE-Arduino 2.x. See `docs/HARDWARE_TESTS.md`.
+
+**App:** JDK 17+ (Android Studio's bundled JDK works). From `android/`:
+
+```
+./gradlew testDebugUnitTest   # JVM unit tests
+./gradlew installDebug        # install on a connected phone
+adb logcat -s Dhrishti        # app log
+```
+
+## BLE packet (v1)
+
+20 bytes, little-endian, 20 Hz notify on characteristic `8f1c0002-6b3a-4d2e-9a11-3c5e7a9b0000`
+(service `8f1c0001-…`). The table is in `DHRISHTI_PLAN.md` §6.3. It is implemented in
+`firmware/dhrishti_esp32/packet.h` and parsed in `android/app/src/main/java/com/dhrishti/app/ble/SensorPacket.kt`.
+Change both together and bump the version.
