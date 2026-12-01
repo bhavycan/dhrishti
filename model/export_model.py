@@ -1,6 +1,6 @@
 """Export a YOLO detection model to TFLite for the Dhrishti app (plan §7.3).
 
-Usage (from the repo root, inside a venv with `pip install ultralytics`):
+Usage (from the repo root, inside a venv with `pip install -r model/requirements.txt`):
 
     python model/export_model.py                      # yolo11n, 320, float16
     python model/export_model.py --weights best.pt    # a custom fine-tuned model
@@ -25,11 +25,12 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--weights", default="yolo11n.pt", help="Ultralytics .pt weights")
     ap.add_argument("--imgsz", type=int, default=320, help="square input size")
-    ap.add_argument("--full", action="store_true", help="float32 instead of float16")
     args = ap.parse_args()
 
     model = YOLO(args.weights)
-    out = Path(model.export(format="tflite", imgsz=args.imgsz, half=not args.full, nms=False))
+    # Needs ultralytics 8.4.82 (model/requirements.txt): from 8.4.83 the TFLite export
+    # became format="litert", which is FP32/INT8 only and doesn't run on Windows.
+    out = Path(model.export(format="tflite", imgsz=args.imgsz, half=True, nms=False))
     print(f"exported: {out}")
 
     ASSETS.mkdir(parents=True, exist_ok=True)
