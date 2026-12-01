@@ -1,2 +1,4 @@
 .superpowers/
 *.log
+model/.venv/
+model/work/
