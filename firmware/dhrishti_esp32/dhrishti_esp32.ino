@@ -63,6 +63,10 @@
 
 #define FORWARD_RANGING_HZ 15         // max at 8x8
 #define FORWARD_MAX_MM 4000
+// I2C chunk size for the VL53L5CX library. 32 = library default, verified at
+// ~15 Hz in hardware test A1. (128 was never shown to work: during that test the
+// sensor was stuck after a crash loop, so 128 is untested, not proven bad.)
+#define FORWARD_WIRE_PACKET_SIZE 32
 // The zone grid may be mirrored left/right relative to the wearer.
 // Verify: hand on the wearer's LEFT must show as LEFT.
 #define FORWARD_MIRROR_X 1
@@ -203,6 +207,17 @@ uint8_t packetSeq = 0;
 uint16_t forwardFramesThisSecond = 0;
 uint16_t forwardHz = 0;
 unsigned long forwardHzWindowStart = 0;
+// Forward-sensor diagnostics: how often data-ready was seen, how many reads
+// failed, and the library's last error (code:value, see SF_VL53L5CX_ERROR_TYPE).
+uint32_t forwardReadyCount = 0;
+uint32_t forwardReadFails = 0;
+volatile uint8_t forwardLastErrCode = 0;
+volatile uint32_t forwardLastErrValue = 0;
+
+void onForwardError(SF_VL53L5CX_ERROR_TYPE code, uint32_t value) {
+  forwardLastErrCode = (uint8_t)code;
+  forwardLastErrValue = value;
+}
 #endif
 
 // =====================================================
@@ -625,10 +640,13 @@ bool initializeForwardSensor() {
     return false;
   }
 
-  // ESP32 Wire buffer is 128 bytes: bigger chunks = faster frame reads.
   // Must come AFTER begin(): the library creates its I2C object inside begin(),
   // so calling this earlier dereferences a null pointer (boot crash).
-  forwardSensor.setWireMaxPacketSize(128);
+  forwardSensor.setWireMaxPacketSize(FORWARD_WIRE_PACKET_SIZE);
+
+#if DEBUG_SERIAL
+  forwardSensor.setErrorCallback(onForwardError);
+#endif
 
   if (!forwardSensor.setResolution(64)) {
     Serial.println("Forward setResolution(64) failed!");
@@ -649,6 +667,7 @@ bool initializeForwardSensor() {
   Serial.println("Forward VL53L5CX ready!");
   return true;
 }
+
 
 // =====================================================
 // FORWARD VL53L5CX READING
@@ -736,7 +755,15 @@ void readForwardSensor() {
   }
 
   if (!forwardSensor.isDataReady()) return;
-  if (!forwardSensor.getRangingData(&forwardData)) return;
+#if DEBUG_SERIAL
+  forwardReadyCount++;
+#endif
+  if (!forwardSensor.getRangingData(&forwardData)) {
+#if DEBUG_SERIAL
+    forwardReadFails++;
+#endif
+    return;
+  }
 
   TwoSmallest left, center, right;
 
@@ -923,10 +950,13 @@ void sendPacket() {
     forwardFramesThisSecond = 0;
     forwardHzWindowStart = now;
   }
-  Serial.printf("seq=%3u L=%4u C=%4u R=%4u gRaw=%4u gAvg=%4u gs=%u fl=0x%02X post=%u ang=%5.1f fwdAge=%3ums fwdHz=%2u ble=%d t=%lu\n",
+  Serial.printf("seq=%3u L=%4u C=%4u R=%4u gRaw=%4u gAvg=%4u gs=%u fl=0x%02X post=%u ang=%5.1f fwdAge=%3ums fwdHz=%2u rdy=%lu fail=%lu err=%u:%lu ble=%d t=%lu\n",
                 d.seq, d.leftMm, d.centerMm, d.rightMm, d.groundRawMm, d.groundAvgMm,
                 d.groundStatus, d.flags, d.posture, d.angleDeg10 / 10.0f,
-                (unsigned)d.fwdAge10ms * 10, forwardHz, bleConnected ? 1 : 0, now);
+                (unsigned)d.fwdAge10ms * 10, forwardHz,
+                (unsigned long)forwardReadyCount, (unsigned long)forwardReadFails,
+                (unsigned)forwardLastErrCode, (unsigned long)forwardLastErrValue,
+                bleConnected ? 1 : 0, now);
 #endif
 }
 
