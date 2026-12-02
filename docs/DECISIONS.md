@@ -90,6 +90,15 @@ The plan marks this [STRETCH]; the user asked for it ahead of the rest because o
 - **Verified on hardware (2026-12-03):** a tap with the unit lying flat was correctly rejected (FAIL_MOVING). Upright, 49 samples at 1546–1592 mm gave a baseline of **1569 mm** (was 1600), and the app said "Ground calibrated".
 - **Finding:** the default 1600 was only 31 mm off. The frequent step alerts came from handling the unit (held or tilted), not from the baseline. Re-check false step alerts while worn and walking in the field test.
 
+## Startup order and single app instance (2026-12-03)
+
+- **Bluetooth starts before the sensors** (user request). Sensor init can take 3–15 s: the VL53L5CX firmware upload takes ~3 s, and retries add ~4 s each. With BLE last, the phone couldn't find the unit for that long after power-on.
+  - BLE is now up ~0.6 s after power-on. A temporary FreeRTOS task (priority 2, core 1) sends the 20 Hz packet while `setup()` runs, so the phone connects at once and sees each sensor as invalid until it is ready. It stops before `loop()` takes over. `sendPacket()` does no I2C, so it can't disturb the sensor init.
+  - Commands received during setup are handled once `loop()` starts.
+  - **Verified:** plug-in → phone finds the unit after 0.4 s → "Sensor connected" after 1.6 s; sensors ready 4.4 s after power-on.
+  - Known limit: if the unit restarts *while connected*, Android takes ~5 s to notice the old link is gone (its supervision timeout), so "Sensor connected" comes ~6 s after the restart.
+- **`launchMode="singleTask"`** on MainActivity. Starting the app from adb and then from the launcher created a second activity, giving two ViewModels, two BLE clients, double speech and two tone engines. Now every launch returns to the one instance (verified: 3 launches → 1 "Dhrishti started").
+
 ### Not verified yet (needs hardware)
 - Nothing above has run on the ESP32 or the S20 FE yet. The firmware compiles; the app builds, passes lint (0 errors) and 100 JVM unit tests. Camera, GPU, TTS and AudioTrack behaviour are untested.
 - The firmware packer (`packet.h`) and the app parser (`SensorPacket.kt`) are both written against the §6.3 table; the app test uses a hand-built byte array. There's no host C compiler here to cross-test them, so the first real packet on the status screen is the end-to-end check.

@@ -1246,6 +1246,22 @@ void sendPacket() {
 // SETUP
 // =====================================================
 
+// Bluetooth starts before the sensors, and this task sends the 20 Hz packet while
+// they start (3-15 s with forward-sensor retries). The phone connects at once and
+// sees each sensor as invalid until it is ready. sendPacket() only reads globals
+// (no I2C), so it is safe next to the sensor init. Stops before loop() takes over.
+volatile bool setupDone = false;
+volatile bool heartbeatRunning = false;
+
+void setupHeartbeat(void*) {
+  while (!setupDone) {
+    sendPacket();
+    vTaskDelay(pdMS_TO_TICKS(PACKET_INTERVAL_MS));
+  }
+  heartbeatRunning = false;
+  vTaskDelete(nullptr);
+}
+
 void setup() {
   Serial.begin(115200);
   delay(500);
@@ -1254,6 +1270,13 @@ void setup() {
   Serial.println("==================================");
   Serial.println(" DHRISHTI SENSOR UNIT STARTING    ");
   Serial.println("==================================");
+
+  // Bluetooth first, so the phone can connect while the sensors start.
+  loadGroundBaseline();
+  initializeBLE();
+  heartbeatRunning = true;
+  // Priority 2 (setup runs at 1) so packets keep their timing during blocking sensor init.
+  xTaskCreatePinnedToCore(setupHeartbeat, "setupHeartbeat", 4096, nullptr, 2, nullptr, 1);
 
   recoverI2CBus();
   Wire.begin(SDA_PIN, SCL_PIN);
@@ -1271,13 +1294,12 @@ void setup() {
   Serial.printf("MPU6050:          %s\n", mpuReady ? "READY" : "FAILED");
   Serial.printf("I2C clock: %d Hz, packet v%d, %d ms interval\n", I2C_CLOCK_HZ, PACKET_VERSION, PACKET_INTERVAL_MS);
 
-  loadGroundBaseline();
-
-  // BLE starts even if a sensor failed: the packet's valid flags tell the app.
-  initializeBLE();
+  // Hand packet sending over to loop(). A failed sensor stays invalid in the packet.
+  setupDone = true;
+  while (heartbeatRunning) delay(1);
 
   lastPacketSent = millis();
-  Serial.println("Dhrishti running.");
+  Serial.printf("Dhrishti running (sensors ready %lu ms after power-on).\n", millis());
 }
 
 // =====================================================
