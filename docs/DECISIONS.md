@@ -14,7 +14,7 @@ Builder's calls and deviations from `DHRISHTI_PLAN.md`, with why and what it cos
 ### Firmware
 - **Forward grid orientation defaults are a guess:** `FORWARD_MIRROR_X 1`, `FORWARD_ROW0_IS_TOP 1`. Verify with `DEBUG_GRID 1` (see `docs/HARDWARE_TESTS.md`, step A3). *If wrong:* left/right swapped, or the wrong rows ignored as floor. Fix by flipping one define.
 - `FORWARD_IGNORE_BOTTOM_ROWS 1` (plan default).
-- **`setWireMaxPacketSize(128)`** on the VL53L5CX (ESP32's Wire buffer is 128 B): faster firmware upload at boot and faster frame reads. *If wrong:* the sensor fails to init → set back to 32.
+- **`setWireMaxPacketSize(128)`** on the VL53L5CX (ESP32's Wire buffer is 128 B): faster frame reads. It is called **after** `begin()`: the library only creates its I2C object inside `begin()`, and calling it first crashed the ESP32 at boot (found in hardware test A1, 2026-12-02). So the boot-time firmware upload still uses 32-byte chunks. *If wrong:* the sensor fails to read → remove the call (default 32).
 - **Validity windows:** fwdValid if the last VL53L5CX frame is ≤ 300 ms old (~4 frames at 15 Hz); downValid ≤ 200 ms; mpuValid ≤ 200 ms. Zone distances are sent as 0 when fwdValid is false.
 - **Ground status precedence at send time:** PAUSED > INVALID (no valid downward reading) > NOT_ENOUGH_SAMPLES (< 3 samples since reset) > NORMAL/RAISED/DROP. The original sketch classified from 1–2 samples; now it waits for the full 3-sample average (~100 ms at 33 ms budget).
 - **Robust zone minimum** = second-smallest valid zone in the column group (plan §6.1.5), smallest if only one is valid.

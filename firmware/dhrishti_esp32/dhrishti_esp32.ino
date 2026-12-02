@@ -620,13 +620,15 @@ bool initializeForwardSensor() {
   digitalWrite(LPN_PIN, HIGH);
   delay(100);
 
-  // ESP32 Wire buffer is 128 bytes: bigger chunks = faster firmware upload/reads.
-  forwardSensor.setWireMaxPacketSize(128);
-
   if (!forwardSensor.begin()) {
     Serial.println("Forward VL53L5CX not detected!");
     return false;
   }
+
+  // ESP32 Wire buffer is 128 bytes: bigger chunks = faster frame reads.
+  // Must come AFTER begin(): the library creates its I2C object inside begin(),
+  // so calling this earlier dereferences a null pointer (boot crash).
+  forwardSensor.setWireMaxPacketSize(128);
 
   if (!forwardSensor.setResolution(64)) {
     Serial.println("Forward setResolution(64) failed!");
