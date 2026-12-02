@@ -218,6 +218,34 @@ void onForwardError(SF_VL53L5CX_ERROR_TYPE code, uint32_t value) {
   forwardLastErrCode = (uint8_t)code;
   forwardLastErrValue = value;
 }
+
+// Latest raw MPU6050 values, for the readable debug line only.
+int16_t dbgAx = 0, dbgAy = 0, dbgAz = 0;
+float dbgGyroX = 0, dbgGyroY = 0, dbgGyroZ = 0;
+
+// Readable line every DEBUG_PRINT_EVERY packets (4 x 50 ms = 5 lines/s).
+#define DEBUG_PRINT_EVERY 4
+uint8_t debugPacketCount = 0;
+
+const char* groundName(uint8_t s) {
+  switch (s) {
+    case GROUND_NORMAL: return "NORMAL";
+    case GROUND_RAISED: return "RAISED";
+    case GROUND_DROP: return "DROP";
+    case GROUND_PAUSED: return "PAUSED";
+    case GROUND_INVALID: return "INVALID";
+    default: return "WAIT";  // not enough samples yet
+  }
+}
+
+const char* postureName(uint8_t p) {
+  switch (p) {
+    case POSTURE_STANDING: return "STANDING";
+    case POSTURE_FORWARD: return "FORWARD";
+    case POSTURE_BACKWARD: return "BACKWARD";
+    default: return "UNKNOWN";
+  }
+}
 #endif
 
 // =====================================================
@@ -621,6 +649,15 @@ void readMPU6050() {
   int16_t gy = readMPUValue();
   int16_t gz = readMPUValue();
 
+#if DEBUG_SERIAL
+  dbgAx = ax;
+  dbgAy = ay;
+  dbgAz = az;
+  dbgGyroX = gx / 65.5;
+  dbgGyroY = gy / 65.5;
+  dbgGyroZ = gz / 65.5;
+#endif
+
   // Filter accelerometer
   if (!accelFilterInitialized) {
     filteredAX = ax;
@@ -1017,13 +1054,26 @@ void sendPacket() {
     forwardFramesThisSecond = 0;
     forwardHzWindowStart = now;
   }
-  Serial.printf("seq=%3u L=%4u C=%4u R=%4u gRaw=%4u gAvg=%4u gs=%u fl=0x%02X post=%u ang=%5.1f fwdAge=%3ums fwdHz=%2u rdy=%lu fail=%lu err=%u:%lu ble=%d t=%lu\n",
-                d.seq, d.leftMm, d.centerMm, d.rightMm, d.groundRawMm, d.groundAvgMm,
-                d.groundStatus, d.flags, d.posture, d.angleDeg10 / 10.0f,
-                (unsigned)d.fwdAge10ms * 10, forwardHz,
-                (unsigned long)forwardReadyCount, (unsigned long)forwardReadFails,
-                (unsigned)forwardLastErrCode, (unsigned long)forwardLastErrValue,
-                bleConnected ? 1 : 0, now);
+  // One readable line with every input, 5 times a second. 0 mm / "--" = no valid reading.
+  if (++debugPacketCount >= DEBUG_PRINT_EVERY) {
+    debugPacketCount = 0;
+    Serial.printf("[%6.1fs] FWD L=%4u C=%4u R=%4u mm %2uHz %s| DOWN raw=%4u avg=%4u %-7s %s| "
+                  "MPU acc=%6d %6d %6d gyro=%6.1f %6.1f %6.1f dps angle=%5.1f %-8s %s%s%s| BLE %s\n",
+                  now / 1000.0f,
+                  d.leftMm, d.centerMm, d.rightMm, forwardHz, fwdValid ? "" : "INVALID ",
+                  d.groundRawMm, d.groundAvgMm, groundName(d.groundStatus), downValid ? "" : "INVALID ",
+                  dbgAx, dbgAy, dbgAz, dbgGyroX, dbgGyroY, dbgGyroZ,
+                  currentAngle, postureName(currentPosture),
+                  walkingDetected ? "WALKING " : "",
+                  groundDetectionPaused ? "BENT " : "",
+                  mpuValid ? "" : "INVALID ",
+                  bleConnected ? "connected" : "waiting");
+    if (forwardReadFails || forwardLastErrCode) {
+      Serial.printf("          forward read fails=%lu last error=%u:%lu\n",
+                    (unsigned long)forwardReadFails, (unsigned)forwardLastErrCode,
+                    (unsigned long)forwardLastErrValue);
+    }
+  }
 #endif
 }
 
