@@ -14,6 +14,22 @@
     <string name="say_bt_off">Please turn on Bluetooth</string>
     <string name="say_location_off">Please turn on location</string>
     <string name="say_fw_mismatch">Firmware version mismatch</string>
+    <string name="say_camera_stopped">Camera stopped</string>
+    <string name="say_camera_permission">Camera permission needed. Using sensor only.</string>
+    <string name="say_detector_failed">Object detection unavailable</string>
+
+    <!-- Alert phrases (AlertScheduler) -->
+    <string name="say_step_down">Step down ahead</string>
+    <string name="say_step_up">Step up ahead</string>
+    <string name="say_blocked">Blocked ahead</string>
+    <string name="say_obstacle">Obstacle</string>
+    <string name="say_very_close">very close</string>
+    <string name="say_left">left</string>
+    <string name="say_center">center</string>
+    <string name="say_right">right</string>
+    <string name="say_one_meter">1 meter</string>
+    <!-- %1$s is a number like 0.5, 1.5 or 2 -->
+    <string name="say_meters">%1$s meters</string>
 
     <!-- Screen -->
     <string name="button_start">Start</string>
@@ -41,4 +57,12 @@
     <string name="status_paused">· ground paused</string>
     <string name="status_no_data">—</string>
     <string name="mm">%1$d mm</string>
+    <string name="status_camera">Camera: %1$s</string>
+    <string name="camera_off">off</string>
+    <string name="camera_no_permission">no permission (sensor only)</string>
+    <string name="camera_starting">starting…</string>
+    <string name="camera_running">%1$d fps · %2$d ms %3$s · age %4$s</string>
+    <string name="camera_stalled">stopped</string>
+    <string name="camera_detector_failed">running, detection unavailable</string>
+    <string name="debug_view">Debug view</string>
 </resources>

@@ -24,15 +24,17 @@ class SpeechEngine(context: Context) {
     /** True while an utterance is playing (used for tone ducking). */
     val speaking: StateFlow<Boolean> = _speaking.asStateFlow()
 
-    private var ready = false
+    @Volatile private var ready = false
     /** Only the latest request made before TTS is ready is kept; older ones are stale. */
     private var pendingBeforeReady: String? = null
     private val ids = AtomicInteger()
+    @Volatile private var lastId: String? = null
 
     private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
         onInit(status)
     }
 
+    @Synchronized
     private fun onInit(status: Int) {
         if (status != TextToSpeech.SUCCESS) {
             Log.e("TTS init failed: $status")
@@ -49,16 +51,16 @@ class SpeechEngine(context: Context) {
             }
 
             override fun onDone(utteranceId: String?) {
-                _speaking.value = tts.isSpeaking
+                if (utteranceId == lastId) _speaking.value = false
             }
 
             override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                _speaking.value = false
+                if (utteranceId == lastId) _speaking.value = false
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                _speaking.value = false
+                if (utteranceId == lastId) _speaking.value = false
             }
         })
         ready = true
@@ -70,18 +72,28 @@ class SpeechEngine(context: Context) {
     /**
      * @param flush true interrupts whatever is being said (safety messages).
      */
+    /** Thread-safe. */
+    @Synchronized
     fun speak(text: String, flush: Boolean = false) {
         if (!ready) {
             pendingBeforeReady = text
             return
         }
         Log.d("say: \"$text\" flush=$flush")
+        // Mark busy now, not when the engine calls onStart (~100 ms later), so the
+        // scheduler can't slip a second utterance in between.
+        _speaking.value = true
         val mode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-        tts.speak(text, mode, Bundle(), "u${ids.incrementAndGet()}")
+        val id = "u${ids.incrementAndGet()}"
+        lastId = id
+        if (tts.speak(text, mode, Bundle(), id) != TextToSpeech.SUCCESS) _speaking.value = false
     }
+
+    val isSpeaking: Boolean get() = _speaking.value
 
     fun stop() {
         if (ready) tts.stop()
+        _speaking.value = false
     }
 
     fun shutdown() {

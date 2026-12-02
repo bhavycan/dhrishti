@@ -31,4 +31,19 @@ data class DetectionFrame(
     /** `SystemClock.elapsedRealtime()` when the frame was captured. */
     val capturedAtMs: Long,
     val inferenceMs: Long,
+    /** Capture -> end of analysis, ms; -1 if the camera clock can't be compared. */
+    val frameAgeMs: Long = -1,
 )
+
+/** Classes that are spoken (plan §7.4). Everything else is detected and drawn, not spoken. */
+object ObjectFilter {
+    val ANNOUNCED: Set<String> = setOf(
+        "person", "bicycle", "car", "motorcycle", "bus", "truck", "train",
+        "traffic light", "stop sign", "fire hydrant", "bench",
+        "dog", "cow", "horse", "cat",
+        "chair", "couch", "bed", "dining table", "potted plant", "toilet",
+        "suitcase", "umbrella", "backpack",
+    )
+
+    fun isAnnounced(label: String) = label in ANNOUNCED
+}

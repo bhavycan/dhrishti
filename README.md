@@ -16,7 +16,7 @@ tester steps: [`docs/HARDWARE_TESTS.md`](docs/HARDWARE_TESTS.md)
 firmware/dhrishti_esp32/   Arduino sketch (ESP32) + packet.h (BLE packet contract)
 android/                   Android app (Kotlin, Compose), package com.dhrishti.app
 docs/                      decisions, hardware/field test steps
-model/                     YOLO export script (Day 2)
+model/                     YOLO export script + instructions (model/README.md)
 ```
 
 ## Status
@@ -24,8 +24,8 @@ model/                     YOLO export script (Day 2)
 | Day | Milestone | State |
 |---|---|---|
 | 1 | Phone shows live L/C/R + ground distances | Code done; builds and tests pass; **awaiting hardware test** |
-| 2 | YOLO boxes on screen ≥ 15 fps | — |
-| 3 | Tones + speech | — |
+| 2 | YOLO boxes on screen ≥ 15 fps | Code done (camera, detector, overlay); **model export pending** (`model/README.md`); awaiting phone |
+| 3 | Tones + speech | Code done; scheduler, fusion and tone logic unit-tested (100 tests); awaiting phone |
 | 4 | End-to-end walking demo | — |
 | 5 | Demo-ready | — |
 

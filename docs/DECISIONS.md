@@ -33,6 +33,35 @@ Builder's calls and deviations from `DHRISHTI_PLAN.md`, with why and what it cos
 - **Staleness check every 100 ms** (UI + announcer ticker), so "Sensor disconnected" comes 0.5–0.6 s after the last packet.
 - Speech before TTS is ready: only the latest request is kept (stale speech is worse than none).
 
+## Days 2–3 (built without hardware, 2026-12-02)
+
+The phone wasn't available, so Days 2–3 were built with unit tests ahead of the Day 1 hardware check (user agreed). They depend only on the packet format.
+
+### Model / detection
+- **Ultralytics pinned to 8.4.82.** From 8.4.83, TFLite export became `format="litert"`, which is FP32/INT8 only and refuses to run on Windows. 8.4.82 still exports float16 TFLite via onnx2tf.
+- **The export hasn't completed on this PC yet.** The first attempt failed because TensorFlow can't be installed from inside a running export on Windows (locked file); the second was stopped because the PC ran low on memory. Steps and a Colab alternative are in `model/README.md`.
+- **LiteRT 1.4.2** (classic `Interpreter` + `GpuDelegate`, `org.tensorflow.lite`), with `setPrecisionLossAllowed(true)` (FP16 on GPU). CPU fallback: XNNPACK, 4 threads.
+- **Output layout:** the axis whose size is 4 + labels is the channel axis; if neither matches, the smaller axis is. Coordinates are treated as normalized if no box value exceeds 2, else as pixels (Ultralytics TFLite outputs normalized).
+- Letterbox padding is gray 114, as in Ultralytics.
+- **Stability tracker:** class + direction matching (3 of the last 5 frames), not IoU. When several detections share a key, the nearest is used. An object crossing a third-line restarts its count (a short delay, not a false alert).
+- **`assets/announce.txt`** (optional) overrides the spoken-class list, so a custom model with new classes needs no code change (G6).
+- The camera HFOV comes from Camera2 at runtime, using the sensor's short side in portrait. Default 53°. This assumes the 640×480 analysis stream isn't cropped from the sensor's 4:3 array.
+- The camera runs only while navigating; the preview is bound only when the Debug view is on.
+
+### Alerts
+- **No stored queue.** Each poll picks the best alert that is true *now*; while speech plays, non-urgent alerts wait, and if the condition ends meanwhile, it's never said. This implements "≤ 1 pending, replaced by newer, dropped when stale" without a separate pending slot.
+- **Named beats unnamed, extended in time:** when an object is spoken, the obstacle keys of the sensor zones it overlaps also go on cooldown. When YOLO then loses the chair, we don't immediately say "Obstacle, center" for the same thing. The same applies to "Blocked ahead": all three zones go on cooldown.
+- Distance bands for the closer-re-announce rule: obstacles >1 m / 0.5–1 m / <0.5 m (plan); objects unknown / >2 m / 1–2 m / 0.5–1 m / <0.5 m.
+- Distance rounding: `(mm + 250) / 500` half-meters; under 0.5 m is "very close".
+- **Ground hazards repeat every 3 s while they persist** (the plan's cooldown, applied literally). *If wrong:* standing at a step repeats "Step down ahead"; change it to re-arm only after the hazard clears.
+- Camera objects older than 700 ms are ignored, so a stalled camera never produces stale names.
+- "Sensor connected/disconnected/not connected", "Camera stopped" and "Firmware version mismatch" are spoken directly, interrupting other speech, outside the scheduler.
+
+### Tone
+- **Hard pan** (left = left ear only). Beep 60 ms with 5 ms ramps, amplitude about 37% of full scale. 880 Hz normally, 1200 Hz under 0.6 m. The hazard tone is 2 × 120 ms at 300 Hz with an 80 ms gap.
+- Usage `ASSISTANCE_SONIFICATION`; 5 ms chunks on an urgent-audio thread; zeros are streamed when silent (keeps latency low).
+- The speech engine marks itself as speaking the moment it's asked to speak (not on the engine's start callback), so the scheduler can't slip in a second utterance.
+
 ### Not verified yet (needs hardware)
-- Nothing above has run on the ESP32 or the S20 FE yet. The firmware compiles; the app builds, passes lint (0 errors) and 20 JVM unit tests.
+- Nothing above has run on the ESP32 or the S20 FE yet. The firmware compiles; the app builds, passes lint (0 errors) and 100 JVM unit tests. Camera, GPU, TTS and AudioTrack behaviour are untested.
 - The firmware packer (`packet.h`) and the app parser (`SensorPacket.kt`) are both written against the §6.3 table; the app test uses a hand-built byte array. There's no host C compiler here to cross-test them, so the first real packet on the status screen is the end-to-end check.

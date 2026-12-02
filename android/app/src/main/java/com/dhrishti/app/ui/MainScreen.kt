@@ -5,12 +5,14 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -29,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dhrishti.app.CameraStatus
 import com.dhrishti.app.R
 import com.dhrishti.app.UiState
 import com.dhrishti.app.ble.GroundStatus
@@ -52,7 +55,12 @@ fun DhrishtiTheme(content: @Composable () -> Unit) {
  * stray touches must not stop navigation.
  */
 @Composable
-fun MainScreen(state: UiState, onToggle: () -> Unit) {
+fun MainScreen(
+    state: UiState,
+    onToggle: () -> Unit,
+    onDebugViewChange: (Boolean) -> Unit = {},
+    debugContent: @Composable () -> Unit = {},
+) {
     val toggleLabel = stringResource(if (state.running) R.string.cd_stop else R.string.cd_start)
 
     Column(
@@ -64,6 +72,8 @@ fun MainScreen(state: UiState, onToggle: () -> Unit) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        if (state.running && state.debugView) debugContent()
+
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -89,6 +99,11 @@ fun MainScreen(state: UiState, onToggle: () -> Unit) {
         }
 
         StatusLines(state)
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.debug_view), color = Color.White, fontSize = 16.sp, modifier = Modifier.weight(1f))
+            Switch(checked = state.debugView, onCheckedChange = onDebugViewChange)
+        }
 
         Text(
             text = stringResource(R.string.disclaimer),
@@ -121,6 +136,21 @@ private fun StatusLines(state: UiState) {
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         StatusText(stringResource(R.string.status_sensor, link), highlight = state.running && state.stale)
+        val camera = when (state.camera) {
+            CameraStatus.OFF -> stringResource(R.string.camera_off)
+            CameraStatus.NO_PERMISSION -> stringResource(R.string.camera_no_permission)
+            CameraStatus.STARTING -> stringResource(R.string.camera_starting)
+            CameraStatus.STALLED -> stringResource(R.string.camera_stalled)
+            CameraStatus.DETECTOR_FAILED -> stringResource(R.string.camera_detector_failed)
+            CameraStatus.RUNNING -> stringResource(
+                R.string.camera_running, state.cameraFps, state.inferenceMs.toInt(), state.accelerator,
+                if (state.frameAgeMs >= 0) "${state.frameAgeMs} ms" else noData,
+            )
+        }
+        StatusText(
+            stringResource(R.string.status_camera, camera),
+            highlight = state.camera == CameraStatus.STALLED || state.camera == CameraStatus.DETECTOR_FAILED,
+        )
         if (showData) {
             StatusText(
                 stringResource(

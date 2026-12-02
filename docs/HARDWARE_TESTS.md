@@ -63,3 +63,22 @@ adb logcat -s Dhrishti
 ```
 
 (captured from step 2 to step 6). Also note anything wrong.
+
+---
+
+## Days 2–3 — camera, YOLO, tones, speech (phone; ESP32 optional for D1–D3)
+
+Needs `model.tflite` + `labels.txt` in `android/app/src/main/assets/` (see `model/README.md`).
+Without them the app says "Object detection unavailable" and runs sensor-only.
+
+**D1 – camera + detection speed (phone only).** Install, double-tap, allow Camera + Nearby devices.
+Turn on **Debug view**. Point at people/chairs.
+Expect boxes on screen; status line `Camera: NN fps · NN ms GPU · age NN ms`, with fps ≥ 15 and inference ≤ 35 ms.
+**Paste back:** a screenshot and the `YOLO ready: …` and `Camera sensor … HFOV …` lines from `adb logcat -s Dhrishti`.
+
+**D2 – speech for objects (phone only).** Debug view off. A person walks in front → "Person, center" (no distance without the ESP32), said once.
+
+**D3 – tones + named distances (phone + ESP32).** Hand in front → beeps (left/center/right ear by side). Chair in front at ~1 m → "Chair, center, 1 meter".
+With Debug view on, check the colored sensor band lines up with the hand (if it's shifted, note by how much: it's tuned with `sensorXOffset`).
+
+Then run the full `docs/FIELD_TEST.md`.

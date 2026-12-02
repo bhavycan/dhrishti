@@ -5,76 +5,164 @@ import android.os.SystemClock
 import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.dhrishti.app.alert.AlertScheduler
+import com.dhrishti.app.alert.ResourcePhrases
 import com.dhrishti.app.audio.SpeechEngine
+import com.dhrishti.app.audio.ToneEngine
+import com.dhrishti.app.audio.ToneTarget
 import com.dhrishti.app.ble.BleSensorClient
+import com.dhrishti.app.ble.GroundStatus
 import com.dhrishti.app.ble.LinkAnnouncer
 import com.dhrishti.app.ble.LinkState
 import com.dhrishti.app.ble.SensorPacket
+import com.dhrishti.app.detect.CameraWatchdog
+import com.dhrishti.app.detect.DetectionFrame
+import com.dhrishti.app.detect.ObjectFilter
+import com.dhrishti.app.detect.StabilityTracker
+import com.dhrishti.app.fusion.CameraFov
+import com.dhrishti.app.fusion.FusedObject
+import com.dhrishti.app.fusion.FusionEngine
+import com.dhrishti.app.fusion.SensorGeometry
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicReference
+
+enum class CameraStatus { OFF, NO_PERMISSION, STARTING, RUNNING, STALLED, DETECTOR_FAILED }
 
 data class UiState(
     val running: Boolean = false,
+    val debugView: Boolean = false,
     val link: LinkState = LinkState.IDLE,
     val stale: Boolean = true,
     val versionMismatch: Boolean = false,
     val packet: SensorPacket? = null,
     val packetAgeMs: Long = 0,
     val packetsPerSecond: Int = 0,
+    val camera: CameraStatus = CameraStatus.OFF,
+    val cameraFps: Int = 0,
+    val inferenceMs: Long = 0,
+    val accelerator: String = "",
+    val frameAgeMs: Long = -1,
 )
 
+/** One analysed frame, for the debug overlay. */
+data class OverlayFrame(
+    val frame: DetectionFrame,
+    val fused: List<FusedObject>,
+    val stable: List<FusedObject>,
+    val geometry: SensorGeometry,
+    val packet: SensorPacket?,
+)
+
+/**
+ * The navigation loop: sensor packets + camera frames -> fusion -> alert scheduler
+ * -> speech + tone. Scheduler state is only touched on the loop coroutine; camera
+ * frames are handed over through an AtomicReference (latest wins).
+ */
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val ble = BleSensorClient(app)
     private val speech = SpeechEngine(app)
+    private val tone = ToneEngine()
+    private val scheduler = AlertScheduler(ResourcePhrases(app))
+    private val fusion = FusionEngine(SensorGeometry(CameraFov.DEFAULT_PORTRAIT_HFOV_DEG))
+    private val tracker = StabilityTracker() // analysis thread only
     private val linkAnnouncer = LinkAnnouncer()
+    private val cameraWatchdog = CameraWatchdog()
+    private val announced: Set<String> = loadAnnounceList()
 
-    private val running = MutableStateFlow(false)
-    private val now = MutableStateFlow(SystemClock.elapsedRealtime())
+    private val _ui = MutableStateFlow(UiState())
+    val ui: StateFlow<UiState> = _ui.asStateFlow()
 
-    val ui: StateFlow<UiState> = combine(ble.state, running, now) { s, run, t ->
-        UiState(
-            running = run,
-            link = s.link,
-            stale = s.isStale(t),
-            versionMismatch = s.versionMismatch,
-            packet = s.packet,
-            packetAgeMs = if (s.packet == null) 0 else t - s.receivedAtMs,
-            packetsPerSecond = s.packetsPerSecond,
-        )
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, UiState())
+    private val _overlay = MutableStateFlow<OverlayFrame?>(null)
+    val overlay: StateFlow<OverlayFrame?> = _overlay.asStateFlow()
 
+    @Volatile private var running = false
+    private val pendingStable = AtomicReference<Pair<List<FusedObject>, Long>?>(null)
+
+    // Loop-only state.
+    private var lastPacketAtMs = -1L
+    private var sensorWasFresh = false
     private var lastSpokenLink: LinkState? = null
     private var versionMismatchSpoken = false
+    private var detectorFailedSpoken = false
+
+    // Frame stats (analysis thread).
+    private var fpsWindowStart = 0L
+    private var fpsCount = 0
 
     init {
         say(R.string.say_app_started)
-        viewModelScope.launch {
-            while (true) {
-                tick(SystemClock.elapsedRealtime())
-                delay(TICK_MS)
+        viewModelScope.launch(Dispatchers.Default) {
+            var tick = 0
+            while (isActive) {
+                loop(SystemClock.elapsedRealtime(), refreshUi = tick++ % UI_EVERY_N_TICKS == 0)
+                delay(LOOP_MS)
             }
         }
     }
 
-    private fun tick(t: Long) {
-        now.value = t
-        if (!running.value) return
-        val s = ble.state.value
+    // ------------------------------------------------------------------ the loop
 
-        when (linkAnnouncer.update(s.isStale(t), t)) {
+    private fun loop(now: Long, refreshUi: Boolean) {
+        val s = ble.state.value
+        val fresh = s.freshPacket(now)
+
+        if (refreshUi) {
+            _ui.update {
+                it.copy(
+                    link = s.link,
+                    stale = s.isStale(now),
+                    versionMismatch = s.versionMismatch,
+                    packet = s.packet,
+                    packetAgeMs = if (s.packet == null) 0 else now - s.receivedAtMs,
+                    packetsPerSecond = s.packetsPerSecond,
+                )
+            }
+        }
+        if (!running) return
+
+        // Sensor -> scheduler + tone.
+        if (fresh != null) {
+            if (s.receivedAtMs != lastPacketAtMs) {
+                lastPacketAtMs = s.receivedAtMs
+                scheduler.onPacket(fresh)
+                tone.setTarget(ToneTarget.from(fresh))
+            }
+        } else {
+            if (sensorWasFresh) scheduler.onSensorStale()
+            tone.setTarget(null)
+        }
+        sensorWasFresh = fresh != null
+
+        // Camera -> scheduler.
+        pendingStable.getAndSet(null)?.let { (stable, at) -> scheduler.onObjects(stable, at) }
+
+        // System announcements (P0, interrupt).
+        when (linkAnnouncer.update(s.isStale(now), now)) {
             LinkAnnouncer.Event.SENSOR_CONNECTED -> say(R.string.say_sensor_connected, flush = true)
             LinkAnnouncer.Event.SENSOR_DISCONNECTED -> say(R.string.say_sensor_disconnected, flush = true)
             LinkAnnouncer.Event.SENSOR_NOT_CONNECTED -> say(R.string.say_sensor_not_connected, flush = true)
             null -> Unit
         }
-
-        // Tell the user once when something they can fix blocks the link.
+        when (cameraWatchdog.update(now)) {
+            CameraWatchdog.Event.CAMERA_STOPPED -> {
+                Log.w("Camera stalled")
+                _ui.update { it.copy(camera = CameraStatus.STALLED) }
+                say(R.string.say_camera_stopped, flush = true)
+            }
+            CameraWatchdog.Event.CAMERA_RECOVERED -> {
+                Log.i("Camera recovered")
+                _ui.update { it.copy(camera = CameraStatus.RUNNING) }
+            }
+            null -> Unit
+        }
         if (s.link != lastSpokenLink) {
             lastSpokenLink = s.link
             when (s.link) {
@@ -84,35 +172,111 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 else -> Unit
             }
         }
-
         if (s.versionMismatch && !versionMismatchSpoken) {
             versionMismatchSpoken = true
             say(R.string.say_fw_mismatch, flush = true)
         }
+
+        // Alerts.
+        scheduler.poll(now, speech.isSpeaking)?.let { u ->
+            speech.speak(u.text, u.flush)
+            if (u.hazard == GroundStatus.DROP) tone.playHazard()
+        }
+        tone.ducked = speech.isSpeaking
     }
 
-    fun toggle() {
-        if (running.value) stop() else start()
+    // ------------------------------------------------------------------ camera callbacks (analysis thread)
+
+    fun onFrame(frame: DetectionFrame) {
+        val now = SystemClock.elapsedRealtime()
+        cameraWatchdog.onFrame(now)
+
+        val packet = ble.state.value.freshPacket(now)
+        val fused = fusion.fuse(frame.detections, frame.width, frame.height, packet)
+        val stable = tracker.update(fused.filter { it.label in announced })
+        pendingStable.set(stable to frame.capturedAtMs)
+
+        if (now - fpsWindowStart >= 1_000) {
+            val fps = fpsCount
+            fpsCount = 0
+            fpsWindowStart = now
+            _ui.update { it.copy(cameraFps = fps) }
+        }
+        fpsCount++
+        _ui.update {
+            it.copy(
+                inferenceMs = frame.inferenceMs,
+                frameAgeMs = frame.frameAgeMs,
+                camera = if (it.camera == CameraStatus.STARTING) CameraStatus.RUNNING else it.camera,
+            )
+        }
+        if (frame.inferenceMs > INFERENCE_TARGET_MS) Log.d("inference ${frame.inferenceMs} ms > target $INFERENCE_TARGET_MS")
+        if (_ui.value.debugView) _overlay.value = OverlayFrame(frame, fused, stable, fusion.geometry, packet)
     }
 
-    fun start() {
-        if (running.value) return
-        running.value = true
+    fun onDetectorReady(accelerator: String, inputSize: Int) {
+        Log.i("Detector ready: $accelerator, $inputSize px")
+        _ui.update { it.copy(accelerator = accelerator) }
+    }
+
+    fun onDetectorFailed(reason: String) {
+        Log.e("Detector failed: $reason")
+        _ui.update { it.copy(camera = CameraStatus.DETECTOR_FAILED) }
+        if (!detectorFailedSpoken) {
+            detectorFailedSpoken = true
+            say(R.string.say_detector_failed, flush = true)
+        }
+    }
+
+    fun onCameraHfov(hfovDeg: Double) {
+        fusion.geometry = SensorGeometry(hfovDeg)
+    }
+
+    // ------------------------------------------------------------------ controls
+
+    fun toggle(cameraGranted: Boolean) {
+        if (running) stop() else start(cameraGranted)
+    }
+
+    fun start(cameraGranted: Boolean) {
+        if (running) return
+        val now = SystemClock.elapsedRealtime()
         lastSpokenLink = null
         versionMismatchSpoken = false
-        linkAnnouncer.start(SystemClock.elapsedRealtime())
+        lastPacketAtMs = -1
+        sensorWasFresh = false
+        scheduler.reset()
+        tracker.reset()
+        pendingStable.set(null)
+        linkAnnouncer.start(now)
+        if (cameraGranted) cameraWatchdog.start(now) else cameraWatchdog.stop()
+        _ui.update {
+            it.copy(running = true, camera = if (cameraGranted) CameraStatus.STARTING else CameraStatus.NO_PERMISSION, cameraFps = 0)
+        }
+        running = true
         say(R.string.say_nav_started, flush = true)
+        if (!cameraGranted) say(R.string.say_camera_permission)
         ble.start()
-        Log.i("Navigation started")
+        tone.start()
+        Log.i("Navigation started (camera=$cameraGranted)")
     }
 
     fun stop() {
-        if (!running.value) return
-        running.value = false
+        if (!running) return
+        running = false
         linkAnnouncer.stop()
+        cameraWatchdog.stop()
         ble.stop()
+        tone.stop()
+        _ui.update { it.copy(running = false, camera = CameraStatus.OFF, cameraFps = 0) }
+        _overlay.value = null
         say(R.string.say_nav_stopped, flush = true)
         Log.i("Navigation stopped")
+    }
+
+    fun setDebugView(on: Boolean) {
+        _ui.update { it.copy(debugView = on) }
+        if (!on) _overlay.value = null
     }
 
     fun onBluetoothPermissionDenied() {
@@ -125,12 +289,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         speech.speak(getApplication<Application>().getString(id), flush)
     }
 
+    /** assets/announce.txt (one class per line) overrides the default list, for custom models. */
+    private fun loadAnnounceList(): Set<String> = try {
+        getApplication<Application>().assets.open(ANNOUNCE_ASSET).bufferedReader().readLines()
+            .map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toSet()
+            .also { Log.i("Announce list from $ANNOUNCE_ASSET: ${it.size} classes") }
+    } catch (e: java.io.IOException) {
+        ObjectFilter.ANNOUNCED
+    }
+
     override fun onCleared() {
-        ble.stop()
+        stop()
         speech.shutdown()
     }
 
     companion object {
-        private const val TICK_MS = 100L
+        private const val LOOP_MS = 20L
+        private const val UI_EVERY_N_TICKS = 5 // 10 Hz status refresh
+        private const val INFERENCE_TARGET_MS = 35L
+        private const val ANNOUNCE_ASSET = "announce.txt"
     }
 }
