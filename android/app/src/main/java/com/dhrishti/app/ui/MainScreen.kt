@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -59,6 +60,7 @@ fun MainScreen(
     state: UiState,
     onToggle: () -> Unit,
     onDebugViewChange: (Boolean) -> Unit = {},
+    onCalibrateGround: () -> Unit = {},
     debugContent: @Composable () -> Unit = {},
 ) {
     val toggleLabel = stringResource(if (state.running) R.string.cd_stop else R.string.cd_start)
@@ -99,6 +101,14 @@ fun MainScreen(
         }
 
         StatusLines(state)
+
+        // Always enabled: if calibration can't run now, the app says why (spoken).
+        OutlinedButton(onClick = onCalibrateGround, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                stringResource(if (state.calibrating) R.string.button_calibrating else R.string.button_calibrate),
+                fontSize = 18.sp,
+            )
+        }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.debug_view), color = Color.White, fontSize = 16.sp, modifier = Modifier.weight(1f))
@@ -166,6 +176,7 @@ private fun StatusLines(state: UiState) {
                     p.groundStatus.name,
                     if (p.downValid) mm(p.groundRawMm) else noData,
                     if (p.downValid) mm(p.groundAvgMm) else noData,
+                    mm(state.groundBaselineMm),
                 ),
                 highlight = p.groundStatus == GroundStatus.DROP || p.groundStatus == GroundStatus.RAISED,
             )

@@ -18,6 +18,17 @@
     <string name="say_camera_permission">Camera permission needed. Using sensor only.</string>
     <string name="say_detector_failed">Object detection unavailable</string>
 
+    <!-- Ground calibration (plan §6.4) -->
+    <string name="say_calib_instruction">Calibrating ground. Stand straight and still.</string>
+    <string name="say_calib_done">Ground calibrated</string>
+    <string name="say_calib_not_still">Calibration failed. Stand straight and still, then try again.</string>
+    <string name="say_calib_no_ground">Calibration failed. No ground reading.</string>
+    <string name="say_calib_unstable">Calibration failed. Readings unsteady. Try again.</string>
+    <string name="say_calib_out_of_range">Calibration failed. Ground too near or too far.</string>
+    <string name="say_calib_unsupported">Calibration not supported by the sensor firmware.</string>
+    <string name="say_calib_no_reply">Calibration failed. No reply from sensor.</string>
+    <string name="say_calib_start_nav">Start navigation first, then calibrate.</string>
+
     <!-- Alert phrases (AlertScheduler) -->
     <string name="say_step_down">Step down ahead</string>
     <string name="say_step_up">Step up ahead</string>
@@ -51,7 +62,7 @@
     <string name="link_fw_mismatch">firmware version mismatch</string>
 
     <string name="status_forward">Forward: L %1$s · C %2$s · R %3$s</string>
-    <string name="status_ground">Ground: %1$s · raw %2$s · avg %3$s</string>
+    <string name="status_ground">Ground: %1$s · raw %2$s · avg %3$s · base %4$s</string>
     <string name="status_body">Body: %1$s · %2$.1f° %3$s</string>
     <string name="status_walking">· walking</string>
     <string name="status_paused">· ground paused</string>
@@ -65,4 +76,6 @@
     <string name="camera_stalled">stopped</string>
     <string name="camera_detector_failed">running, detection unavailable</string>
     <string name="debug_view">Debug view</string>
+    <string name="button_calibrate">Calibrate ground</string>
+    <string name="button_calibrating">Calibrating… stand still</string>
 </resources>

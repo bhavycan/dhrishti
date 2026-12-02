@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
 
 /**
  * Finds the Dhrishti chest unit over BLE, subscribes to its 20 Hz sensor
@@ -50,6 +51,9 @@ class BleSensorClient(context: Context) {
     @Volatile private var running = false
     private var scanning = false
     private var gatt: BluetoothGatt? = null
+    /** Command characteristic (ground calibration); null with older firmware. */
+    private var commandChar: BluetoothGattCharacteristic? = null
+    private val replies = ConcurrentLinkedQueue<CommandReply>()
     private var rememberedAddress: String? = null
     /** Try a direct connect to [rememberedAddress] before scanning (once per drop). */
     private var tryDirectNext = false
@@ -84,6 +88,38 @@ class BleSensorClient(context: Context) {
             Log.i("BLE stop")
         }
     }
+
+    /**
+     * Sends a command byte to the unit (plan §6.4). Fire-and-forget: the result
+     * arrives as a [CommandReply] (see [pollReply]); if the write can't be sent,
+     * no reply comes and the caller times out.
+     */
+    fun sendCommand(command: CommandReply.Command) {
+        handler.post {
+            val g = gatt
+            val c = commandChar
+            if (!running || g == null || c == null || !_state.value.commandsReady) {
+                Log.w("BLE command $command not sent: commands not ready")
+                return@post
+            }
+            val value = byteArrayOf(command.code)
+            val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                g.writeCharacteristic(c, value, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) ==
+                    BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                @Suppress("DEPRECATION")
+                c.value = value
+                @Suppress("DEPRECATION")
+                g.writeCharacteristic(c)
+            }
+            if (ok) Log.i("BLE command $command sent") else Log.w("BLE command $command write could not start")
+        }
+    }
+
+    /** Next reply notified by the unit, or null. Any thread. */
+    fun pollReply(): CommandReply? = replies.poll()
 
     // ---------------------------------------------------------------------
     // Preconditions
@@ -233,6 +269,8 @@ class BleSensorClient(context: Context) {
             }
         }
         gatt = null
+        commandChar = null
+        _state.update { it.copy(commandsReady = false) }
     }
 
     private fun onLinkLost(reason: String) {
@@ -273,24 +311,42 @@ class BleSensorClient(context: Context) {
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             handler.post {
                 if (g != gatt) return@post
-                val characteristic = g.getService(SERVICE_UUID)?.getCharacteristic(SENSOR_CHAR_UUID)
+                val service = g.getService(SERVICE_UUID)
+                val characteristic = service?.getCharacteristic(SENSOR_CHAR_UUID)
                 if (status != BluetoothGatt.GATT_SUCCESS || characteristic == null) {
                     onLinkLost("sensor characteristic not found (status=$status)")
                     return@post
                 }
-                enableNotifications(g, characteristic)
+                commandChar = service.getCharacteristic(COMMAND_CHAR_UUID)
+                if (commandChar == null) Log.i("BLE: no command characteristic (older firmware), no ground calibration")
+                if (!enableNotifications(g, characteristic)) onLinkLost("CCCD write could not start")
             }
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             handler.post {
                 if (g != gatt || descriptor.uuid != CCCD_UUID) return@post
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-                    Log.i("BLE notifications enabled")
-                    reconnectAttempt = 0
-                    setLink(LinkState.CONNECTED)
-                } else {
-                    onLinkLost("CCCD write failed: $status")
+                when (descriptor.characteristic.uuid) {
+                    SENSOR_CHAR_UUID ->
+                        if (status == BluetoothGatt.GATT_SUCCESS) {
+                            Log.i("BLE notifications enabled")
+                            reconnectAttempt = 0
+                            setLink(LinkState.CONNECTED)
+                            // Next GATT operation only after this one completed.
+                            val c = commandChar
+                            if (c != null && !enableNotifications(g, c)) Log.w("BLE command CCCD write could not start")
+                        } else {
+                            onLinkLost("CCCD write failed: $status")
+                        }
+                    COMMAND_CHAR_UUID ->
+                        if (status == BluetoothGatt.GATT_SUCCESS) {
+                            Log.i("BLE command replies enabled")
+                            _state.update { it.copy(commandsReady = true) }
+                            sendCommand(CommandReply.Command.REPORT_BASELINE)
+                        } else {
+                            // Not fatal: sensing works, only calibration is unavailable.
+                            Log.w("BLE command CCCD write failed: $status")
+                        }
                 }
             }
         }
@@ -300,27 +356,24 @@ class BleSensorClient(context: Context) {
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
-            onPacketBytes(value)
+            onNotification(characteristic, value)
         }
 
         @Deprecated("Used on Android 12 and below")
         override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                 @Suppress("DEPRECATION")
-                onPacketBytes(characteristic.value ?: return)
+                onNotification(characteristic, characteristic.value ?: return)
             }
         }
     }
 
-    private fun enableNotifications(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+    /** @return false if the CCCD is missing or the write could not start. */
+    private fun enableNotifications(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic): Boolean {
         g.setCharacteristicNotification(characteristic, true)
-        val cccd = characteristic.getDescriptor(CCCD_UUID)
-        if (cccd == null) {
-            onLinkLost("CCCD missing")
-            return
-        }
+        val cccd = characteristic.getDescriptor(CCCD_UUID) ?: return false
         val value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-        val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             g.writeDescriptor(cccd, value) == BluetoothStatusCodes.SUCCESS
         } else {
             @Suppress("DEPRECATION")
@@ -328,7 +381,25 @@ class BleSensorClient(context: Context) {
             @Suppress("DEPRECATION")
             g.writeDescriptor(cccd)
         }
-        if (!ok) onLinkLost("CCCD write could not start")
+    }
+
+    private fun onNotification(characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+        when (characteristic.uuid) {
+            SENSOR_CHAR_UUID -> onPacketBytes(value)
+            COMMAND_CHAR_UUID -> onCommandBytes(value)
+        }
+    }
+
+    private fun onCommandBytes(bytes: ByteArray) {
+        if (!running) return
+        val reply = CommandReply.parse(bytes)
+        if (reply == null) {
+            Log.w("Short command reply: ${bytes.size} bytes")
+            return
+        }
+        Log.i("BLE reply: $reply")
+        _state.update { it.copy(groundBaselineMm = reply.baselineMm) }
+        replies.add(reply)
     }
 
     private fun onPacketBytes(bytes: ByteArray) {
@@ -363,6 +434,7 @@ class BleSensorClient(context: Context) {
     companion object {
         val SERVICE_UUID: UUID = UUID.fromString("8f1c0001-6b3a-4d2e-9a11-3c5e7a9b0000")
         val SENSOR_CHAR_UUID: UUID = UUID.fromString("8f1c0002-6b3a-4d2e-9a11-3c5e7a9b0000")
+        val COMMAND_CHAR_UUID: UUID = UUID.fromString("8f1c0003-6b3a-4d2e-9a11-3c5e7a9b0000")
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         private const val DIRECT_CONNECT_TIMEOUT_MS = 2_500L

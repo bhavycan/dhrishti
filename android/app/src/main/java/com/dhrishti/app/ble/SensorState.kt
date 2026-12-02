@@ -19,6 +19,9 @@ enum class LinkState {
  *
  * @param receivedAtMs `SystemClock.elapsedRealtime()` when [packet] arrived.
  * @param versionMismatch true if the last notification had an unknown packet version.
+ * @param commandsReady the unit has a command characteristic and its replies are subscribed
+ *   (false with older firmware: no ground calibration).
+ * @param groundBaselineMm the unit's current ground baseline, once it has reported it.
  */
 data class SensorState(
     val link: LinkState = LinkState.IDLE,
@@ -26,6 +29,8 @@ data class SensorState(
     val receivedAtMs: Long = 0,
     val versionMismatch: Boolean = false,
     val packetsPerSecond: Int = 0,
+    val commandsReady: Boolean = false,
+    val groundBaselineMm: Int? = null,
 ) {
     /** Stale: not connected, no packet yet, or no packet for more than [STALE_MS]. */
     fun isStale(nowMs: Long): Boolean =

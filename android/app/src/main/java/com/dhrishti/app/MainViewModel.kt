@@ -6,11 +6,13 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dhrishti.app.alert.AlertScheduler
+import com.dhrishti.app.alert.CalibrationFlow
 import com.dhrishti.app.alert.ResourcePhrases
 import com.dhrishti.app.audio.SpeechEngine
 import com.dhrishti.app.audio.ToneEngine
 import com.dhrishti.app.audio.ToneTarget
 import com.dhrishti.app.ble.BleSensorClient
+import com.dhrishti.app.ble.CommandReply
 import com.dhrishti.app.ble.GroundStatus
 import com.dhrishti.app.ble.LinkAnnouncer
 import com.dhrishti.app.ble.LinkState
@@ -31,6 +33,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 enum class CameraStatus { OFF, NO_PERMISSION, STARTING, RUNNING, STALLED, DETECTOR_FAILED }
@@ -49,6 +52,9 @@ data class UiState(
     val inferenceMs: Long = 0,
     val accelerator: String = "",
     val frameAgeMs: Long = -1,
+    /** The unit's ground baseline, once reported (needs calibration-capable firmware). */
+    val groundBaselineMm: Int? = null,
+    val calibrating: Boolean = false,
 )
 
 /** One analysed frame, for the debug overlay. */
@@ -76,6 +82,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val linkAnnouncer = LinkAnnouncer()
     private val cameraWatchdog = CameraWatchdog()
     private val announced: Set<String> = loadAnnounceList()
+    private val calibration = CalibrationFlow() // loop only
+    private val calibrationRequested = AtomicBoolean(false)
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -123,10 +131,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     packet = s.packet,
                     packetAgeMs = if (s.packet == null) 0 else now - s.receivedAtMs,
                     packetsPerSecond = s.packetsPerSecond,
+                    groundBaselineMm = s.groundBaselineMm,
+                    calibrating = calibration.active,
                 )
             }
         }
-        if (!running) return
+        if (!running) {
+            if (calibration.active) calibration.cancel()
+            if (calibrationRequested.getAndSet(false)) say(R.string.say_calib_start_nav, flush = true)
+            return
+        }
 
         // Sensor -> scheduler + tone.
         if (fresh != null) {
@@ -177,12 +191,61 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             say(R.string.say_fw_mismatch, flush = true)
         }
 
-        // Alerts.
-        scheduler.poll(now, speech.isSpeaking)?.let { u ->
-            speech.speak(u.text, u.flush)
-            if (u.hazard == GroundStatus.DROP) tone.playHazard()
+        updateCalibration(now, s.isStale(now), s.commandsReady)
+
+        // Alerts. Held back during calibration so its instructions and result are heard.
+        if (!calibration.active) {
+            scheduler.poll(now, speech.isSpeaking)?.let { u ->
+                speech.speak(u.text, u.flush)
+                if (u.hazard == GroundStatus.DROP) tone.playHazard()
+            }
         }
         tone.ducked = speech.isSpeaking
+    }
+
+    // ------------------------------------------------------------------ ground calibration (plan §6.4)
+
+    private fun updateCalibration(now: Long, stale: Boolean, commandsReady: Boolean) {
+        if (calibrationRequested.getAndSet(false)) {
+            when {
+                calibration.active -> Unit // already running
+                stale -> say(R.string.say_sensor_not_connected, flush = true)
+                !commandsReady -> say(R.string.say_calib_unsupported, flush = true)
+                calibration.begin(now) -> {
+                    Log.i("Ground calibration requested")
+                    say(R.string.say_calib_instruction, flush = true)
+                }
+            }
+        }
+        while (true) {
+            val reply = ble.pollReply() ?: break
+            val result = calibration.onReply(reply) ?: continue
+            Log.i("Ground calibration: ${result.outcome}, baseline ${result.baselineMm} mm")
+            say(
+                when (result.outcome) {
+                    CalibrationFlow.Outcome.OK -> R.string.say_calib_done
+                    CalibrationFlow.Outcome.NOT_STILL -> R.string.say_calib_not_still
+                    CalibrationFlow.Outcome.NO_GROUND -> R.string.say_calib_no_ground
+                    CalibrationFlow.Outcome.UNSTABLE -> R.string.say_calib_unstable
+                    CalibrationFlow.Outcome.OUT_OF_RANGE -> R.string.say_calib_out_of_range
+                    CalibrationFlow.Outcome.UNSUPPORTED -> R.string.say_calib_unsupported
+                },
+                flush = true,
+            )
+        }
+        when (calibration.tick(now, speech.isSpeaking)) {
+            CalibrationFlow.Action.SEND_COMMAND -> ble.sendCommand(CommandReply.Command.CALIBRATE_GROUND)
+            CalibrationFlow.Action.TIMED_OUT -> {
+                Log.w("Ground calibration: no reply")
+                say(R.string.say_calib_no_reply, flush = true)
+            }
+            CalibrationFlow.Action.NONE -> Unit
+        }
+    }
+
+    /** "Calibrate ground" button (any thread); handled on the loop. */
+    fun calibrateGround() {
+        calibrationRequested.set(true)
     }
 
     // ------------------------------------------------------------------ camera callbacks (analysis thread)

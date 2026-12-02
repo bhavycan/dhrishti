@@ -70,6 +70,26 @@ The phone wasn't available, so Days 2–3 were built with unit tests ahead of th
 - Usage `ASSISTANCE_SONIFICATION`; 5 ms chunks on an urgent-audio thread; zeros are streamed when silent (keeps latency low).
 - The speech engine marks itself as speaking the moment it's asked to speak (not on the engine's start callback), so the scheduler can't slip in a second utterance.
 
+## Ground baseline calibration (plan §6.4, built 2026-12-03 at the user's request)
+
+The plan marks this [STRETCH]; the user asked for it ahead of the rest because of frequent "Step up ahead" alerts.
+- **Protocol:** command characteristic `8f1c0003-…` (WRITE + NOTIFY), as in plan §6.3.
+  - Commands: `0x01` = calibrate ground (as specified), `0x02` = report the current baseline. 0x02 is my addition, so the app can show the baseline on screen.
+  - Replies are notified on the same characteristic, 4 bytes: `[command, status, baseline u16]` (`packet.h`, `CommandReply.kt`). The 20-byte sensor packet is unchanged, so it stays v1 and older apps keep working.
+- **Firmware:** the unit averages the downward sensor for 2 s, but only while STANDING, not walking and not bent; moving during the 2 s aborts. It rejects:
+  - fewer than 20 samples;
+  - a spread (max − min) over 150 mm;
+  - a mean outside 500–2500 mm.
+  
+  The baseline is **saved in flash** (`Preferences`, key `gbase`) and reloaded at boot, so the user calibrates once. During the 2 s the ground is reported as PAUSED, so the old baseline can't trigger step alerts.
+- **App:**
+  - A "Calibrate ground" button, always enabled; if calibration can't run, the app says why (not navigating / sensor not connected / old firmware).
+  - It says "Calibrating ground. Stand straight and still." and sends the command once that has been spoken, so the wearer is already still during the 2 s.
+  - It then speaks the result. There's no reply timeout of its own beyond 4 s; after that it says "No reply from sensor".
+  - Spoken alerts are held back during calibration. The baseline is shown on the ground status line.
+- **Verified on hardware (2026-12-03):** a tap with the unit lying flat was correctly rejected (FAIL_MOVING). Upright, 49 samples at 1546–1592 mm gave a baseline of **1569 mm** (was 1600), and the app said "Ground calibrated".
+- **Finding:** the default 1600 was only 31 mm off. The frequent step alerts came from handling the unit (held or tilted), not from the baseline. Re-check false step alerts while worn and walking in the field test.
+
 ### Not verified yet (needs hardware)
 - Nothing above has run on the ESP32 or the S20 FE yet. The firmware compiles; the app builds, passes lint (0 errors) and 100 JVM unit tests. Camera, GPU, TTS and AudioTrack behaviour are untested.
 - The firmware packer (`packet.h`) and the app parser (`SensorPacket.kt`) are both written against the §6.3 table; the app test uses a hand-built byte array. There's no host C compiler here to cross-test them, so the first real packet on the status screen is the end-to-end check.

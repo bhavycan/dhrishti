@@ -47,6 +47,27 @@ struct SensorPacketData {
   uint16_t espMillis;    // millis() & 0xFFFF
 };
 
+// ---------------------------------------------------------------------------
+// Command characteristic (plan §6.4): WRITE + NOTIFY.
+// App -> unit: 1 command byte. Unit -> app: a 4-byte reply
+//   [command, status, baselineMm lo, baselineMm hi]   (baselineMm = current baseline)
+// Calibration replies STARTED first, then one final status ~2 s later.
+// Update android/.../ble/CommandReply.kt + its unit test together with this.
+// ---------------------------------------------------------------------------
+#define CMD_CALIBRATE_GROUND 0x01  // average the downward sensor for 2 s -> new baseline
+#define CMD_REPORT_BASELINE 0x02   // reply with the current baseline (status OK)
+#define COMMAND_REPLY_SIZE 4
+
+enum CommandStatus : uint8_t {
+  CMD_STARTED = 0,
+  CMD_OK = 1,
+  CMD_FAIL_MOVING = 2,        // not standing still (posture, walking or bent)
+  CMD_FAIL_NO_GROUND = 3,     // too few valid downward readings
+  CMD_FAIL_UNSTABLE = 4,      // readings spread too much
+  CMD_FAIL_OUT_OF_RANGE = 5,  // average outside the plausible baseline range
+  CMD_UNKNOWN = 6,            // unknown command byte
+};
+
 static inline void putU16(uint8_t* b, int off, uint16_t v) {
   b[off] = (uint8_t)(v & 0xFF);
   b[off + 1] = (uint8_t)(v >> 8);
@@ -66,4 +87,11 @@ static inline void packSensorPacket(const SensorPacketData& d, uint8_t out[PACKE
   out[15] = d.fwdAge10ms;
   putU16(out, 16, (uint16_t)d.angleDeg10);
   putU16(out, 18, d.espMillis);
+}
+
+static inline void packCommandReply(uint8_t command, uint8_t status, uint16_t baselineMm,
+                                    uint8_t out[COMMAND_REPLY_SIZE]) {
+  out[0] = command;
+  out[1] = status;
+  putU16(out, 2, baselineMm);
 }

@@ -14,6 +14,7 @@
 #include <SparkFun_VL53L5CX_Library.h>
 #include <Adafruit_VL53L1X.h>
 #include <NimBLEDevice.h>
+#include <Preferences.h>
 #include <math.h>
 
 #include "packet.h"
@@ -91,11 +92,18 @@
 #define DOWNWARD_INTERMEASUREMENT_MS 36  // must be >= timing budget
 #define DOWNWARD_STALE_MS 200
 
+// Default baseline (flat floor distance when worn). The app's "Calibrate ground"
+// replaces it with a measured value, saved in flash (plan §6.4).
 #define GROUND_BASELINE 1600
 #define GROUND_TOLERANCE 150
 
-#define GROUND_RAISED_THRESHOLD (GROUND_BASELINE - GROUND_TOLERANCE)
-#define GROUND_DROP_THRESHOLD (GROUND_BASELINE + GROUND_TOLERANCE)
+// Ground calibration: average the downward sensor for CALIBRATION_MS while the
+// wearer stands still; reject too few, too spread or implausible readings.
+#define CALIBRATION_MS 2000
+#define CALIBRATION_MIN_SAMPLES 20      // ~28 Hz -> ~55 expected in 2 s
+#define CALIBRATION_MAX_SPREAD_MM 150   // max - min of the samples
+#define BASELINE_MIN_MM 500
+#define BASELINE_MAX_MM 2500
 
 #define AVERAGE_SAMPLES 3
 
@@ -153,6 +161,7 @@ const float BACKWARD_Z = 5925.38;
 #define BLE_DEVICE_NAME "Dhrishti-ESP32"
 #define SERVICE_UUID "8f1c0001-6b3a-4d2e-9a11-3c5e7a9b0000"
 #define SENSOR_CHAR_UUID "8f1c0002-6b3a-4d2e-9a11-3c5e7a9b0000"
+#define COMMAND_CHAR_UUID "8f1c0003-6b3a-4d2e-9a11-3c5e7a9b0000"
 
 #define PACKET_INTERVAL_MS 50  // 20 Hz, sent whether or not data changed
 
@@ -172,7 +181,24 @@ VL53L5CX_ResultsData forwardData;
 Adafruit_VL53L1X downwardSensor;
 
 NimBLECharacteristic* sensorCharacteristic = nullptr;
+NimBLECharacteristic* commandCharacteristic = nullptr;
 volatile bool bleConnected = false;
+// Command byte written by the app; set on the BLE task, handled in loop().
+volatile int pendingCommand = -1;
+
+// =====================================================
+// GROUND BASELINE / CALIBRATION STATE
+// =====================================================
+
+Preferences prefs;
+uint16_t groundBaselineMm = GROUND_BASELINE;
+
+bool calibrating = false;
+unsigned long calibrationStart = 0;
+uint32_t calibrationSum = 0;
+uint16_t calibrationCount = 0;
+uint16_t calibrationMin = 0xFFFF;
+uint16_t calibrationMax = 0;
 
 // =====================================================
 // SENSOR STATUS / LATEST VALUES (what goes into the packet)
@@ -311,6 +337,13 @@ class ServerCallbacks : public NimBLEServerCallbacks {
   }
 };
 
+class CommandCallbacks : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* characteristic, NimBLEConnInfo& connInfo) override {
+    NimBLEAttValue value = characteristic->getValue();
+    if (value.length() >= 1) pendingCommand = value.data()[0];
+  }
+};
+
 void initializeBLE() {
   NimBLEDevice::init(BLE_DEVICE_NAME);
 
@@ -322,6 +355,15 @@ void initializeBLE() {
   sensorCharacteristic = service->createCharacteristic(
     SENSOR_CHAR_UUID,
     NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
+
+  // Commands from the app (ground calibration); replies are notified (packet.h).
+  commandCharacteristic = service->createCharacteristic(
+    COMMAND_CHAR_UUID,
+    NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::NOTIFY);
+  commandCharacteristic->setCallbacks(new CommandCallbacks());
+  uint8_t initial[COMMAND_REPLY_SIZE];
+  packCommandReply(CMD_REPORT_BASELINE, CMD_OK, groundBaselineMm, initial);
+  commandCharacteristic->setValue(initial, COMMAND_REPLY_SIZE);
   // NimBLE 2.x: the GATT server (and its services) start when advertising starts.
 
   // A 128-bit UUID plus the name do not fit in 31 bytes: UUID goes in the
@@ -953,9 +995,127 @@ int calculateGroundAverage() {
 }
 
 GroundStatus classifyGround(int distance) {
-  if (distance < GROUND_RAISED_THRESHOLD) return GROUND_RAISED;
-  if (distance > GROUND_DROP_THRESHOLD) return GROUND_DROP;
+  if (distance < (int)groundBaselineMm - GROUND_TOLERANCE) return GROUND_RAISED;
+  if (distance > (int)groundBaselineMm + GROUND_TOLERANCE) return GROUND_DROP;
   return GROUND_NORMAL;
+}
+
+// =====================================================
+// GROUND BASELINE CALIBRATION (plan §6.4)
+// =====================================================
+
+bool mpuIsValid(unsigned long now) {
+  return mpuReady && lastMPUSuccess > 0 && now - lastMPUSuccess <= MPU_STALE_MS;
+}
+
+// Calibration only makes sense standing upright and still.
+bool standingStill() {
+  return mpuIsValid(millis()) && currentPosture == POSTURE_STANDING && !walkingDetected && !groundDetectionPaused;
+}
+
+const char* commandStatusName(uint8_t s) {
+  switch (s) {
+    case CMD_STARTED: return "STARTED";
+    case CMD_OK: return "OK";
+    case CMD_FAIL_MOVING: return "FAILED (not standing still)";
+    case CMD_FAIL_NO_GROUND: return "FAILED (no ground reading)";
+    case CMD_FAIL_UNSTABLE: return "FAILED (readings unsteady)";
+    case CMD_FAIL_OUT_OF_RANGE: return "FAILED (out of range)";
+    default: return "UNKNOWN COMMAND";
+  }
+}
+
+void sendCommandReply(uint8_t command, uint8_t status) {
+  uint8_t reply[COMMAND_REPLY_SIZE];
+  packCommandReply(command, status, groundBaselineMm, reply);
+  commandCharacteristic->setValue(reply, COMMAND_REPLY_SIZE);
+  if (bleConnected) commandCharacteristic->notify();
+  Serial.printf("Command 0x%02X: %s, ground baseline %u mm\n", command, commandStatusName(status), groundBaselineMm);
+}
+
+void loadGroundBaseline() {
+  prefs.begin("dhrishti", false);
+  uint16_t saved = prefs.getUShort("gbase", 0);
+  bool valid = saved >= BASELINE_MIN_MM && saved <= BASELINE_MAX_MM;
+  groundBaselineMm = valid ? saved : GROUND_BASELINE;
+  Serial.printf("Ground baseline: %u mm (%s)\n", groundBaselineMm, valid ? "calibrated" : "default");
+}
+
+void handleCommand() {
+  int command = pendingCommand;
+  if (command < 0) return;
+  pendingCommand = -1;
+
+  switch (command) {
+    case CMD_REPORT_BASELINE:
+      sendCommandReply(CMD_REPORT_BASELINE, CMD_OK);
+      break;
+
+    case CMD_CALIBRATE_GROUND:
+      if (calibrating) break;  // already running; its result will follow
+      if (!downwardReady) {
+        sendCommandReply(CMD_CALIBRATE_GROUND, CMD_FAIL_NO_GROUND);
+        break;
+      }
+      if (!standingStill()) {
+        sendCommandReply(CMD_CALIBRATE_GROUND, CMD_FAIL_MOVING);
+        break;
+      }
+      calibrating = true;
+      calibrationStart = millis();
+      calibrationSum = 0;
+      calibrationCount = 0;
+      calibrationMin = 0xFFFF;
+      calibrationMax = 0;
+      sendCommandReply(CMD_CALIBRATE_GROUND, CMD_STARTED);
+      break;
+
+    default:
+      sendCommandReply((uint8_t)command, CMD_UNKNOWN);
+  }
+}
+
+void addCalibrationSample(uint16_t distance) {
+  calibrationSum += distance;
+  calibrationCount++;
+  if (distance < calibrationMin) calibrationMin = distance;
+  if (distance > calibrationMax) calibrationMax = distance;
+}
+
+void updateCalibration() {
+  if (!calibrating) return;
+
+  if (!standingStill()) {
+    calibrating = false;
+    resetGroundFilter();
+    sendCommandReply(CMD_CALIBRATE_GROUND, CMD_FAIL_MOVING);
+    return;
+  }
+  if (millis() - calibrationStart < CALIBRATION_MS) return;
+
+  calibrating = false;
+  resetGroundFilter();  // re-classify from fresh samples with the new baseline
+
+  if (calibrationCount < CALIBRATION_MIN_SAMPLES) {
+    sendCommandReply(CMD_CALIBRATE_GROUND, CMD_FAIL_NO_GROUND);
+    return;
+  }
+  if (calibrationMax - calibrationMin > CALIBRATION_MAX_SPREAD_MM) {
+    Serial.printf("Calibration spread %u..%u mm\n", calibrationMin, calibrationMax);
+    sendCommandReply(CMD_CALIBRATE_GROUND, CMD_FAIL_UNSTABLE);
+    return;
+  }
+  uint16_t mean = (uint16_t)(calibrationSum / calibrationCount);
+  if (mean < BASELINE_MIN_MM || mean > BASELINE_MAX_MM) {
+    Serial.printf("Calibration average %u mm out of range\n", mean);
+    sendCommandReply(CMD_CALIBRATE_GROUND, CMD_FAIL_OUT_OF_RANGE);
+    return;
+  }
+
+  groundBaselineMm = mean;
+  prefs.putUShort("gbase", groundBaselineMm);
+  Serial.printf("Calibration: %u samples, %u..%u mm\n", calibrationCount, calibrationMin, calibrationMax);
+  sendCommandReply(CMD_CALIBRATE_GROUND, CMD_OK);
 }
 
 // =====================================================
@@ -987,6 +1147,8 @@ void readDownwardSensor() {
   lastDownwardValid = millis();
   haveDownwardValid = true;
 
+  if (calibrating) addCalibrationSample((uint16_t)distance);
+
   // While paused, do not collect or classify.
   if (groundDetectionPaused) return;
 
@@ -1009,7 +1171,9 @@ void sendPacket() {
 
   bool fwdValid = forwardReady && haveForwardFrame && now - lastForwardFrame <= FORWARD_STALE_MS;
   bool downValid = downwardReady && haveDownwardValid && now - lastDownwardValid <= DOWNWARD_STALE_MS;
-  bool mpuValid = mpuReady && lastMPUSuccess > 0 && now - lastMPUSuccess <= MPU_STALE_MS;
+  bool mpuValid = mpuIsValid(now);
+  // During calibration the ground is reported as PAUSED: no step alerts from the old baseline.
+  bool groundPaused = groundDetectionPaused || calibrating;
 
   SensorPacketData d;
   d.seq = packetSeq++;
@@ -1018,10 +1182,10 @@ void sendPacket() {
   if (fwdValid) d.flags |= FLAG_FWD_VALID;
   if (downValid) d.flags |= FLAG_DOWN_VALID;
   if (mpuValid) d.flags |= FLAG_MPU_VALID;
-  if (groundDetectionPaused) d.flags |= FLAG_GROUND_PAUSED;
+  if (groundPaused) d.flags |= FLAG_GROUND_PAUSED;
   if (walkingDetected) d.flags |= FLAG_WALKING;
 
-  if (groundDetectionPaused) d.groundStatus = GROUND_PAUSED;
+  if (groundPaused) d.groundStatus = GROUND_PAUSED;
   else if (!downValid) d.groundStatus = GROUND_INVALID;
   else d.groundStatus = groundClass;
 
@@ -1030,7 +1194,7 @@ void sendPacket() {
   d.rightMm = fwdValid ? zoneRightMm : 0;
 
   d.groundRawMm = downValid ? groundRawMm : 0;
-  d.groundAvgMm = (downValid && !groundDetectionPaused) ? groundAvgMm : 0;
+  d.groundAvgMm = (downValid && !groundPaused) ? groundAvgMm : 0;
 
   d.posture = mpuValid ? currentPosture : POSTURE_UNKNOWN;
 
@@ -1057,11 +1221,12 @@ void sendPacket() {
   // One readable line with every input, 5 times a second. 0 mm / "--" = no valid reading.
   if (++debugPacketCount >= DEBUG_PRINT_EVERY) {
     debugPacketCount = 0;
-    Serial.printf("[%6.1fs] FWD L=%4u C=%4u R=%4u mm %2uHz %s| DOWN raw=%4u avg=%4u %-7s %s| "
+    Serial.printf("[%6.1fs] FWD L=%4u C=%4u R=%4u mm %2uHz %s| DOWN raw=%4u avg=%4u base=%4u %-7s %s%s| "
                   "MPU acc=%6d %6d %6d gyro=%6.1f %6.1f %6.1f dps angle=%5.1f %-8s %s%s%s| BLE %s\n",
                   now / 1000.0f,
                   d.leftMm, d.centerMm, d.rightMm, forwardHz, fwdValid ? "" : "INVALID ",
-                  d.groundRawMm, d.groundAvgMm, groundName(d.groundStatus), downValid ? "" : "INVALID ",
+                  d.groundRawMm, d.groundAvgMm, groundBaselineMm, groundName(d.groundStatus),
+                  calibrating ? "CALIBRATING " : "", downValid ? "" : "INVALID ",
                   dbgAx, dbgAy, dbgAz, dbgGyroX, dbgGyroY, dbgGyroZ,
                   currentAngle, postureName(currentPosture),
                   walkingDetected ? "WALKING " : "",
@@ -1106,6 +1271,8 @@ void setup() {
   Serial.printf("MPU6050:          %s\n", mpuReady ? "READY" : "FAILED");
   Serial.printf("I2C clock: %d Hz, packet v%d, %d ms interval\n", I2C_CLOCK_HZ, PACKET_VERSION, PACKET_INTERVAL_MS);
 
+  loadGroundBaseline();
+
   // BLE starts even if a sensor failed: the packet's valid flags tell the app.
   initializeBLE();
 
@@ -1132,6 +1299,10 @@ void loop() {
     lastMPURead = millis();
     readMPU6050();
   }
+
+  // Ground calibration commands from the app.
+  handleCommand();
+  updateCalibration();
 
   // 20 Hz packet, also a heartbeat.
   unsigned long now = millis();

@@ -59,6 +59,11 @@ Or from a terminal in `android/`:
 5. **Switch the ESP32 off.** Within ~1 s: "**Sensor disconnected**". Switch it on: "**Sensor connected**" (the VL53L5CX boot takes a few seconds).
 6. Double-tap: "Navigation stopped".
 
+7. **Ground calibration.** Wear the unit, navigate, stand straight on flat floor, tap **Calibrate ground**.
+   Hear "Calibrating ground. Stand straight and still." then "Ground calibrated". The ground line shows the new `base … mm`.
+   Tapping it while walking or holding the unit flat → "Calibration failed. Stand straight and still…". The baseline
+   survives switching the ESP32 off and on.
+
 **Paste back:** a photo/screenshot of the status screen, and the log from
 
 ```

@@ -96,6 +96,7 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onDebugViewChange = vm::setDebugView,
+                    onCalibrateGround = vm::calibrateGround,
                     debugContent = { DebugOverlay(previewView, overlay) },
                 )
             }
