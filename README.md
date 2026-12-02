@@ -23,9 +23,10 @@ model/                     YOLO export script + instructions (model/README.md)
 
 | Day | Milestone | State |
 |---|---|---|
-| 1 | Phone shows live L/C/R + ground distances | Code done; builds and tests pass; **awaiting hardware test** |
-| 2 | YOLO boxes on screen ≥ 15 fps | Code done (camera, detector, overlay); **model export pending** (`model/README.md`); awaiting phone |
-| 3 | Tones + speech | Code done; scheduler, fusion and tone logic unit-tested (100 tests); awaiting phone |
+| 1 | Phone shows live L/C/R + ground distances | **Verified on hardware**: forward sensor ~15 Hz, grid orientation and floor row checked, reset recovery 10/10, phone connects in ~1.4 s |
+| 2 | YOLO boxes on screen ≥ 15 fps | Code done (camera, detector, overlay); camera runs on the S20 FE (HFOV 53.5°); **model export pending** (`model/README.md`) |
+| 3 | Tones + speech | Obstacle and step speech heard on the phone; scheduler, fusion and tone logic unit-tested (119 tests). Object names need the model |
+| — | Ground calibration (plan §6.4) | **Verified on hardware**: "Calibrate ground" button, baseline saved on the ESP32 |
 | 4 | End-to-end walking demo | — |
 | 5 | Demo-ready | — |
 
