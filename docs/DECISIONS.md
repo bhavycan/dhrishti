@@ -12,10 +12,14 @@ Builder's calls and deviations from `DHRISHTI_PLAN.md`, with why and what it cos
 - **Compose BOM pinned to 2025.12.00.** Newer BOMs need compileSdk 37, which isn't installed. *If wrong:* nothing functional; bump BOM + compileSdk together later.
 
 ### Firmware
-- **Forward grid orientation defaults are a guess:** `FORWARD_MIRROR_X 1`, `FORWARD_ROW0_IS_TOP 1`. Verify with `DEBUG_GRID 1` (see `docs/HARDWARE_TESTS.md`, step A3). *If wrong:* left/right swapped, or the wrong rows ignored as floor. Fix by flipping one define.
+- **Forward grid orientation:** `FORWARD_MIRROR_X` changed from the guessed 1 to **0**: with 1, left and right were swapped (hardware test A2, 2026-12-02). 0 is to be confirmed by the A2/A3 re-run. `FORWARD_ROW0_IS_TOP 1` is still a guess; verify with `DEBUG_GRID 1` (`docs/HARDWARE_TESTS.md`, step A3). *If wrong:* the wrong rows are ignored as floor. Fix by flipping the define.
 - `FORWARD_IGNORE_BOTTOM_ROWS 1` (plan default).
 - **VL53L5CX I2C chunk size: 32 bytes (library default, `FORWARD_WIRE_PACKET_SIZE`).** I first planned 128 (the ESP32 Wire buffer size) for faster reads. Called before `begin()`, it crashed the ESP32 at boot: the library only creates its I2C object inside `begin()`. Now it's set after `begin()`. 32 is verified at ~15.5 frames/s (hardware test A1, 2026-12-02). 128 is untested, not proven bad. *If wrong:* reads take longer than needed; try 128 later.
-- **The VL53L5CX can stay stuck after an ESP32 crash or reset loop:** the ESP32 boots, the sensor reports READY, but no frames ever arrive (`fwdValid` 0). EN/RST doesn't fix it (the sensor stays powered); **unplugging power** does. The breakout has no reset line wired to the ESP32, so firmware can't recover it. The app reports this as invalid forward data.
+- **Recovery after an ESP32 reset.** The sensors stay powered across ESP32 resets (upload, EN, brownout), and in testing about 1 in 3 warm resets left the forward sensor dead. Two symptoms showed up: the I2C bus held low ("Forward MUX selection failed!"), or READY but never data-ready. A reset often lands in the middle of a VL53L5CX frame read, so the device keeps holding SDA low. Fix:
+  1. **I2C bus recovery at boot:** clock SCL until SDA is released, then send a STOP, before `Wire.begin()`.
+  2. **Forward start check:** the init only counts if a first frame arrives within 1 s. Otherwise it re-inits, up to 3 attempts.
+
+  Verified 10/10 warm resets (2026-12-02); both paths triggered at least once. *Cost:* each extra attempt adds ~2–3 s of boot time and leaks one small library driver object (boot only). If all attempts fail, the forward sensor is reported invalid (`fwdValid` 0) and the rest keeps working.
 - **Validity windows:** fwdValid if the last VL53L5CX frame is ≤ 300 ms old (~4 frames at 15 Hz); downValid ≤ 200 ms; mpuValid ≤ 200 ms. Zone distances are sent as 0 when fwdValid is false.
 - **Ground status precedence at send time:** PAUSED > INVALID (no valid downward reading) > NOT_ENOUGH_SAMPLES (< 3 samples since reset) > NORMAL/RAISED/DROP. The original sketch classified from 1–2 samples; now it waits for the full 3-sample average (~100 ms at 33 ms budget).
 - **Robust zone minimum** = second-smallest valid zone in the column group (plan §6.1.5), smallest if only one is valid.

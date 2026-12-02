@@ -69,7 +69,7 @@
 #define FORWARD_WIRE_PACKET_SIZE 32
 // The zone grid may be mirrored left/right relative to the wearer.
 // Verify: hand on the wearer's LEFT must show as LEFT.
-#define FORWARD_MIRROR_X 1
+#define FORWARD_MIRROR_X 0
 // Whether grid row 0 is the TOP of the wearer's view (else it is the bottom).
 // Verify with DEBUG_GRID 1: hold a hand low in front of the sensor.
 #define FORWARD_ROW0_IS_TOP 1
@@ -311,6 +311,44 @@ void initializeBLE() {
   advertising->start();
 
   Serial.println("BLE advertising as " BLE_DEVICE_NAME);
+}
+
+// =====================================================
+// I2C BUS RECOVERY
+// =====================================================
+
+// If the ESP32 resets in the middle of an I2C read (likely: the VL53L5CX frame
+// is read ~15 times a second), the device keeps holding SDA low, waiting for
+// clocks, and every transaction after boot fails ("MUX selection failed",
+// hardware test A1). Clock SCL until SDA is released, then send a STOP.
+// Must run before Wire.begin().
+void recoverI2CBus() {
+  pinMode(SDA_PIN, INPUT_PULLUP);
+  pinMode(SCL_PIN, OUTPUT_OPEN_DRAIN);
+  digitalWrite(SCL_PIN, HIGH);
+  delayMicroseconds(10);
+
+  int pulses = 0;
+  while (digitalRead(SDA_PIN) == LOW && pulses < 18) {
+    digitalWrite(SCL_PIN, LOW);
+    delayMicroseconds(10);
+    digitalWrite(SCL_PIN, HIGH);
+    delayMicroseconds(10);
+    pulses++;
+  }
+
+  // STOP condition: SDA goes low -> high while SCL is high.
+  pinMode(SDA_PIN, OUTPUT_OPEN_DRAIN);
+  digitalWrite(SDA_PIN, LOW);
+  delayMicroseconds(10);
+  digitalWrite(SCL_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(SDA_PIN, HIGH);
+  delayMicroseconds(10);
+
+  pinMode(SDA_PIN, INPUT);
+  pinMode(SCL_PIN, INPUT);
+  if (pulses > 0) Serial.printf("I2C bus was held low: released after %d clock pulses\n", pulses);
 }
 
 // =====================================================
@@ -668,6 +706,35 @@ bool initializeForwardSensor() {
   return true;
 }
 
+// The VL53L5CX stays powered across ESP32 resets (upload, EN, brownout), so it can
+// come back in a bad state: READY but never data-ready (hardware test A1).
+// Success = a first frame within FORWARD_FIRST_FRAME_MS; otherwise re-init.
+#define FORWARD_INIT_ATTEMPTS 3
+#define FORWARD_FIRST_FRAME_MS 1000
+
+bool waitForwardFrame(unsigned long timeoutMs) {
+  selectMuxChannel(FORWARD_CHANNEL);
+  unsigned long start = millis();
+  while (millis() - start < timeoutMs) {
+    if (forwardSensor.isDataReady()) return true;
+    delay(5);
+  }
+  return false;
+}
+
+bool startForwardSensor() {
+  for (int attempt = 1; attempt <= FORWARD_INIT_ATTEMPTS; attempt++) {
+    // Note: each begin() allocates a new driver object in the library (small,
+    // bounded leak: at most FORWARD_INIT_ATTEMPTS - 1 times, at boot only).
+    if (initializeForwardSensor() && waitForwardFrame(FORWARD_FIRST_FRAME_MS)) {
+      if (attempt > 1) Serial.printf("Forward VL53L5CX recovered on attempt %d\n", attempt);
+      return true;
+    }
+    Serial.printf("Forward VL53L5CX: no frames (attempt %d of %d)\n", attempt, FORWARD_INIT_ATTEMPTS);
+  }
+  return false;
+}
+
 
 // =====================================================
 // FORWARD VL53L5CX READING
@@ -973,11 +1040,12 @@ void setup() {
   Serial.println(" DHRISHTI SENSOR UNIT STARTING    ");
   Serial.println("==================================");
 
+  recoverI2CBus();
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(I2C_CLOCK_HZ);
   delay(100);
 
-  forwardReady = initializeForwardSensor();
+  forwardReady = startForwardSensor();
   downwardReady = initializeDownwardSensor();
   mpuReady = initializeMPU();
 

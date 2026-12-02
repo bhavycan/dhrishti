@@ -21,8 +21,9 @@ SparkFun VL53L5CX and Adafruit VL53L1X were already installed.
      `seq= 12 L=1450 C= 980 R=   0 gRaw=1602 gAvg=1598 gs=0 fl=0x07 post=0 ang=  3.2 fwdAge= 40ms fwdHz=15 ble=0 ...`
    - `fwdHz` ≈ **15** (the old sketch ran ~1 Hz), `fl=0x07` when all three sensors are valid, `gs=0` (NORMAL) when standing on flat floor.
    - If init fails or values are garbage, change `I2C_CLOCK_HZ` to `100000` and retry.
-   - If everything says READY but `L/C/R` stay 0, `fwdHz=0` and `rdy=0`: **unplug the USB/power for 5 s** (EN doesn't reset the
-     VL53L5CX; after a crash it can stay stuck). `rdy` = frames the sensor announced, `fail` = failed reads, `err` = library error code.
+   - After a reset the firmware frees a stuck I2C bus and retries the forward sensor by itself (you may see
+     "I2C bus was held low…" or "recovered on attempt 2"; both are fine). If `L/C/R` still stay 0 with `fwdHz=0` and `rdy=0`:
+     **unplug the USB/power for 5 s**. `rdy` = frames the sensor announced, `fail` = failed reads, `err` = library error code.
    **Paste back:** the boot lines + ~10 data lines.
 3. **A2 – left/right.** Wear the unit (or hold it as worn). Put a hand ~30 cm in front, on the **wearer's left**.
    Expect `L` to drop to ~300 while `C`/`R` stay larger.
