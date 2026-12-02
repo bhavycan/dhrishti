@@ -12,8 +12,11 @@ Builder's calls and deviations from `DHRISHTI_PLAN.md`, with why and what it cos
 - **Compose BOM pinned to 2025.12.00.** Newer BOMs need compileSdk 37, which isn't installed. *If wrong:* nothing functional; bump BOM + compileSdk together later.
 
 ### Firmware
-- **Forward grid orientation:** `FORWARD_MIRROR_X` changed from the guessed 1 to **0**: with 1, left and right were swapped (hardware test A2, 2026-12-02). 0 is to be confirmed by the A2/A3 re-run. `FORWARD_ROW0_IS_TOP 1` is still a guess; verify with `DEBUG_GRID 1` (`docs/HARDWARE_TESTS.md`, step A3). *If wrong:* the wrong rows are ignored as floor. Fix by flipping the define.
-- `FORWARD_IGNORE_BOTTOM_ROWS 1` (plan default).
+- **Forward grid orientation, all verified on hardware (tests A2/A3, 2026-12-02):**
+  - **`FORWARD_MIRROR_X 0`**, not the guessed 1, which had left and right swapped. With 0, a hand on the wearer's right gives R = 300 mm, in the right-hand grid columns; a hand on the left shows in the left column.
+  - **`FORWARD_ROW0_IS_TOP 1`:** a low hand shows in the bottom rows with the unit upright.
+- **`FORWARD_IGNORE_BOTTOM_ROWS 1`** (plan default) is confirmed. Upright, with a wall at ~2.5 m, the bottom row read ~1.4 m in every column (the floor) while the row above still saw the wall. Re-check in an empty corridor in the field test.
+- Note: the forward view is narrower than it feels. A hand far out to the side, 30 cm away, only reaches the edge column, and a single close cell is ignored by design (second-smallest rule).
 - **VL53L5CX I2C chunk size: 32 bytes (library default, `FORWARD_WIRE_PACKET_SIZE`).** I first planned 128 (the ESP32 Wire buffer size) for faster reads. Called before `begin()`, it crashed the ESP32 at boot: the library only creates its I2C object inside `begin()`. Now it's set after `begin()`. 32 is verified at ~15.5 frames/s (hardware test A1, 2026-12-02). 128 is untested, not proven bad. *If wrong:* reads take longer than needed; try 128 later.
 - **Recovery after an ESP32 reset.** The sensors stay powered across ESP32 resets (upload, EN, brownout), and in testing about 1 in 3 warm resets left the forward sensor dead. Two symptoms showed up: the I2C bus held low ("Forward MUX selection failed!"), or READY but never data-ready. A reset often lands in the middle of a VL53L5CX frame read, so the device keeps holding SDA low. Fix:
   1. **I2C bus recovery at boot:** clock SCL until SDA is released, then send a STOP, before `Wire.begin()`.
