@@ -34,6 +34,20 @@ class CameraWatchdogTest {
     }
 
     @Test
+    fun defaultGraceCoversModelLoad() {
+        // Measured on the S20 FE: GPU model init 2.3 s + camera open 0.3 s + first
+        // inference 0.13 s -> first frame ~3.4 s after "Navigation started".
+        val w = CameraWatchdog().apply { start(0) }
+        assertNull(w.update(4_000))
+        w.onFrame(4_000)
+        assertNull(w.update(4_100))
+        // A camera that never opens is still reported.
+        val dead = CameraWatchdog().apply { start(0) }
+        assertNull(dead.update(5_999))
+        assertEquals(Event.CAMERA_STOPPED, dead.update(6_001))
+    }
+
+    @Test
     fun silentWhenStopped() {
         val w = CameraWatchdog()
         assertNull(w.update(100_000))

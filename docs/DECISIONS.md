@@ -47,7 +47,7 @@ The phone wasn't available, so Days 2–3 were built with unit tests ahead of th
 
 ### Model / detection
 - **Ultralytics pinned to 8.4.82.** From 8.4.83, TFLite export became `format="litert"`, which is FP32/INT8 only and refuses to run on Windows. 8.4.82 still exports float16 TFLite via onnx2tf.
-- **The export hasn't completed on this PC yet.** The first attempt failed because TensorFlow can't be installed from inside a running export on Windows (locked file); the second was stopped because the PC ran low on memory. Steps and a Colab alternative are in `model/README.md`.
+- **Exported on this PC on 2026-12-03** (77 s, `model/work/export5.log`) once `tf_keras` and `onnx2tf` were installed in the venv and ~2.5 GB RAM was free. On the S20 FE: GPU delegate, 15 fps, ~40 ms inference, 2.3 s init. Earlier: **the export hadn't completed on this PC.** The first attempt failed because TensorFlow can't be installed from inside a running export on Windows (locked file); the second was stopped because the PC ran low on memory. Steps and a Colab alternative are in `model/README.md`.
 - **LiteRT 1.4.2** (classic `Interpreter` + `GpuDelegate`, `org.tensorflow.lite`), with `setPrecisionLossAllowed(true)` (FP16 on GPU). CPU fallback: XNNPACK, 4 threads.
 - **Output layout:** the axis whose size is 4 + labels is the channel axis; if neither matches, the smaller axis is. Coordinates are treated as normalized if no box value exceeds 2, else as pixels (Ultralytics TFLite outputs normalized).
 - Letterbox padding is gray 114, as in Ultralytics.
@@ -123,6 +123,7 @@ The plan marks this [STRETCH]; the user asked for it ahead of the rest because o
   - Verified: on flat floor the raw reading moved 1631 → ~1800 mm while leaning, and z stayed 0–37 mm (NORMAL), where the old rule would have said "Step down".
   - Limit: a slow lean of a few degrees and a ~15 cm step can still look alike for a moment; the 100 mm band is the compromise.
 - **Say once (app).** A ground hazard is spoken once and repeated only every `GROUND_REPEAT_MS` = 10 s while it lasts. Once it has been gone for `GROUND_REARM_MS` = 1 s (measured from when it was last seen) it is re-armed, so the next one is spoken straight away.
+- **Camera startup grace 3 s → 6 s.** Loading the model (2.3 s) happens before the first frame, which arrived ~3.4 s after "Navigation started", so every start said a false "Camera stopped".
 - **MPU6050 auto-reconnect** (instead of skipping its init). While missing, the firmware retries the init every `MPU_RETRY_MS` = 1 s; after `MPU_MAX_READ_FAILS` = 10 failed reads in a row (0.5 s) it drops the MPU and starts retrying. No restart needed after a loose wire is re-seated. Body posture and the lean fit read INVALID / fall back while it is down.
 
 ### Not verified yet (needs hardware)

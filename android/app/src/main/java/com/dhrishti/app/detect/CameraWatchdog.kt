@@ -3,11 +3,13 @@ package com.dhrishti.app.detect
 /**
  * "Camera stopped" if no analysed frame for more than [stallMs] (plan §7.8), once per
  * stall; "recovered" when frames come back. Before the first frame the camera gets
- * [startupGraceMs] to open. Pure logic; the caller feeds frames and a ticker.
+ * [startupGraceMs] to open: that includes loading the YOLO model (2.3 s on the GPU of
+ * the S20 FE), so the first frame arrives ~3.4 s after start. Pure logic; the caller
+ * feeds frames and a ticker.
  */
 class CameraWatchdog(
     private val stallMs: Long = 1_000,
-    private val startupGraceMs: Long = 3_000,
+    private val startupGraceMs: Long = 6_000,
 ) {
     enum class Event { CAMERA_STOPPED, CAMERA_RECOVERED }
 
