@@ -96,6 +96,28 @@
 // replaces it with a measured value, saved in flash (plan §6.4).
 #define GROUND_BASELINE 1600
 #define GROUND_TOLERANCE 150
+// A step up of height h shortens the downward reading by at most h / sin(beam angle):
+// ~180-350 mm for steps and kerbs up to ~25 cm. A reading shorter than the baseline
+// by more than this is not a step but something low right in front (a box, a bag,
+// a low wall) that the forward sensor looks over -> GROUND_OBSTACLE. Tunable.
+#define STEP_UP_MAX_MM 400
+
+// Tilt-compensated ground (after the 2-step calibration). Every 1 deg of forward/back
+// lean moves the downward reading by ~40 mm, so a fixed distance tolerance can't tell
+// sway from a step. With the learned mount angle (alpha) and sensor height (H), each
+// reading d at lean delta gives the HEIGHT of the surface the beam hits:
+//   z = H - d * sin(alpha + delta)      (0 = floor, + = raised, - = drop)
+// and the limits are real heights:
+#define GROUND_STEP_HEIGHT_MM 100      // |z| above this: step up / step down
+#define GROUND_OBSTACLE_HEIGHT_MM 250  // higher than any step: low obstacle
+// Lean step limits and plausibility of the fitted model.
+#define LEAN_CAL_MIN_DEG 4.0f
+#define LEAN_CAL_MAX_DEG 20.0f
+#define LEAN_CAL_MAX_SPREAD_MM 250     // holding a lean sways more than standing
+#define MOUNT_ANGLE_MIN_DEG 15.0f
+#define MOUNT_ANGLE_MAX_DEG 85.0f
+#define SENSOR_HEIGHT_MIN_MM 500.0f
+#define SENSOR_HEIGHT_MAX_MM 2200.0f
 
 // Ground calibration: average the downward sensor for CALIBRATION_MS while the
 // wearer stands still; reject too few, too spread or implausible readings.
@@ -199,6 +221,15 @@ uint32_t calibrationSum = 0;
 uint16_t calibrationCount = 0;
 uint16_t calibrationMin = 0xFFFF;
 uint16_t calibrationMax = 0;
+uint8_t calibrationCommand = 0;  // CMD_CALIBRATE_GROUND or CMD_CALIBRATE_LEAN
+float calibrationLeanSum = 0;
+
+// Tilt model (from the 2-step calibration, saved in flash).
+bool haveStandLean = false;   // stand step done: standLeanDeg is the lean at the baseline
+float standLeanDeg = 0;
+bool tiltModelValid = false;  // lean step done: mount angle + height known
+float mountAngleDeg = 0;      // downward beam angle below horizontal at zero lean
+float sensorHeightMm = 0;     // downward sensor height above the floor
 
 // =====================================================
 // SENSOR STATUS / LATEST VALUES (what goes into the packet)
@@ -225,6 +256,8 @@ bool haveDownwardValid = false;
 
 Posture currentPosture = POSTURE_UNKNOWN;
 float currentAngle = 0;
+// Signed forward(+)/backward(-) lean from the STANDING reference, in degrees.
+float currentLeanDeg = 0;
 
 unsigned long lastPacketSent = 0;
 uint8_t packetSeq = 0;
@@ -249,6 +282,13 @@ void onForwardError(SF_VL53L5CX_ERROR_TYPE code, uint32_t value) {
 int16_t dbgAx = 0, dbgAy = 0, dbgAz = 0;
 float dbgGyroX = 0, dbgGyroY = 0, dbgGyroZ = 0;
 
+// Downward VL53L1X diagnostics: range status (0 valid, 1 sigma fail = noisy,
+// 2 signal fail = too little light back, 4 out of bounds, 7 wraparound) and the
+// return-signal / ambient-light rates in kcps (high ambient = sunlight/bright light).
+uint8_t dbgDownStatus = 0;
+uint16_t dbgDownSignal = 0;
+uint16_t dbgDownAmbient = 0;
+
 // Readable line every DEBUG_PRINT_EVERY packets (4 x 50 ms = 5 lines/s).
 #define DEBUG_PRINT_EVERY 4
 uint8_t debugPacketCount = 0;
@@ -260,6 +300,7 @@ const char* groundName(uint8_t s) {
     case GROUND_DROP: return "DROP";
     case GROUND_PAUSED: return "PAUSED";
     case GROUND_INVALID: return "INVALID";
+    case GROUND_OBSTACLE: return "OBSTACLE";
     default: return "WAIT";  // not enough samples yet
   }
 }
@@ -279,6 +320,9 @@ const char* postureName(uint8_t p) {
 // =====================================================
 
 int groundReadings[AVERAGE_SAMPLES] = { 0 };
+// Surface height for each reading (tilt model), same slots as groundReadings.
+float groundHeights[AVERAGE_SAMPLES] = { 0 };
+int lastGroundHeightMm = 0;  // debug
 
 int groundIndex = 0;
 int groundCount = 0;
@@ -463,29 +507,60 @@ bool writeMPURegister(byte reg, byte value) {
   return Wire.endTransmission() == 0;
 }
 
-bool initializeMPU() {
-  Serial.println("Initializing MPU6050...");
+// verbose = false for the background retries in loop() (no log spam while unplugged).
+bool initializeMPU(bool verbose = true) {
+  if (verbose) Serial.println("Initializing MPU6050...");
 
   if (!selectMuxChannel(MPU_CHANNEL)) {
-    Serial.println("MPU MUX selection failed!");
+    if (verbose) Serial.println("MPU MUX selection failed!");
     return false;
   }
 
-  delay(20);
+  delay(verbose ? 20 : 2);
 
+  // Wake-up is required: the MPU6050 powers up asleep and would only return zeros.
   if (!writeMPURegister(0x6B, 0x00)) {
-    Serial.println("MPU wake-up failed!");
+    if (verbose) Serial.println("MPU wake-up failed! (will keep retrying every second)");
     return false;
   }
 
-  delay(100);
+  delay(verbose ? 100 : 10);
 
   writeMPURegister(0x1C, 0x08);  // Accelerometer +/- 4G
   writeMPURegister(0x1B, 0x08);  // Gyroscope +/- 500 deg/s
   writeMPURegister(0x1A, 0x04);  // Digital low-pass filter
 
-  Serial.println("MPU6050 initialized!");
+  if (verbose) Serial.println("MPU6050 initialized!");
   return true;
+}
+
+// The MPU is retried while missing, and dropped after repeated read failures (loose
+// contact, or a power glitch that reset it to sleep), so it comes back on its own
+// instead of staying off until the next restart.
+#define MPU_RETRY_MS 1000
+#define MPU_MAX_READ_FAILS 10  // 10 x 50 ms = 0.5 s of failed reads
+unsigned long lastMPUInitAttempt = 0;
+uint8_t mpuReadFails = 0;
+
+void onMPUReadFailed() {
+  if (++mpuReadFails >= MPU_MAX_READ_FAILS) {
+    mpuReady = false;
+    mpuReadFails = 0;
+    lastMPUInitAttempt = millis();
+    Serial.println("MPU6050 lost (read failures), reconnecting...");
+  }
+}
+
+void retryMPU() {
+  if (mpuReady || millis() - lastMPUInitAttempt < MPU_RETRY_MS) return;
+  lastMPUInitAttempt = millis();
+  if (initializeMPU(false)) {
+    mpuReady = true;
+    mpuReadFails = 0;
+    accelFilterInitialized = false;  // restart the filters from fresh readings
+    magnitudeBaselineInitialized = false;
+    Serial.println("MPU6050 connected");
+  }
 }
 
 // =====================================================
@@ -538,6 +613,38 @@ Posture classifyPosture(int16_t ax, int16_t ay, int16_t az) {
   }
 
   return posture;
+}
+
+// =====================================================
+// SIGNED LEAN (for tilt-compensated ground detection)
+// =====================================================
+
+// Forward(+)/backward(-) lean in degrees: the rotation of gravity away from the
+// STANDING reference, about the body's left-right axis. That axis comes from the
+// calibrated references: it is perpendicular to both STANDING and FORWARD, so
+// leaning toward FORWARD is positive. Sideways tilt is ignored (projected out).
+float leanAngleDeg(float ax, float ay, float az) {
+  static bool init = false;
+  static float lx, ly, lz;  // unit left-right axis = STANDING x FORWARD
+  static float sx, sy, sz;  // unit STANDING (already perpendicular to that axis)
+  if (!init) {
+    lx = STANDING_Y * FORWARD_Z - STANDING_Z * FORWARD_Y;
+    ly = STANDING_Z * FORWARD_X - STANDING_X * FORWARD_Z;
+    lz = STANDING_X * FORWARD_Y - STANDING_Y * FORWARD_X;
+    float ln = sqrtf(lx * lx + ly * ly + lz * lz);
+    lx /= ln; ly /= ln; lz /= ln;
+    float sn = sqrtf(STANDING_X * STANDING_X + STANDING_Y * STANDING_Y + STANDING_Z * STANDING_Z);
+    sx = STANDING_X / sn; sy = STANDING_Y / sn; sz = STANDING_Z / sn;
+    init = true;
+  }
+  // Project the measured gravity onto the forward/back plane.
+  float d = ax * lx + ay * ly + az * lz;
+  float px = ax - d * lx, py = ay - d * ly, pz = az - d * lz;
+  // Signed angle from STANDING to it, about the left-right axis.
+  float cx = sy * pz - sz * py, cy = sz * px - sx * pz, cz = sx * py - sy * px;
+  float sinPart = cx * lx + cy * ly + cz * lz;
+  float cosPart = sx * px + sy * py + sz * pz;
+  return atan2f(sinPart, cosPart) * RAD_TO_DEG;
 }
 
 // =====================================================
@@ -668,6 +775,7 @@ void readMPU6050() {
 
   if (Wire.endTransmission(false) != 0) {
     DBG("MPU register selection failed\n");
+    onMPUReadFailed();
     return;
   }
 
@@ -678,8 +786,10 @@ void readMPU6050() {
     while (Wire.available()) {
       Wire.read();
     }
+    onMPUReadFailed();
     return;
   }
+  mpuReadFails = 0;
 
   int16_t ax = readMPUValue();
   int16_t ay = readMPUValue();
@@ -713,6 +823,7 @@ void readMPU6050() {
   }
 
   float angleChange = calculateAngleFromStanding(filteredAX, filteredAY, filteredAZ);
+  currentLeanDeg = leanAngleDeg(filteredAX, filteredAY, filteredAZ);
 
   float gyroX = gx / 65.5;
   float gyroY = gy / 65.5;
@@ -994,9 +1105,38 @@ int calculateGroundAverage() {
   return total / groundCount;
 }
 
+// Median of the last AVERAGE_SAMPLES (3) readings. Classification uses the median,
+// not the mean: when an obstacle cuts in, the mean passes through the "step up" band
+// for a sample or two (e.g. 1570,1570,1000 -> 1380), the median jumps straight to it.
+float median3(float a, float b, float c) {
+  if (a > b) { float t = a; a = b; b = t; }
+  if (b > c) { float t = b; b = c; c = t; }
+  if (a > b) { float t = a; a = b; b = t; }
+  return b;
+}
+
+int calculateGroundMedian() {
+  return (int)median3(groundReadings[0], groundReadings[1], groundReadings[2]);
+}
+
+// Fallback (no tilt model yet, or MPU invalid): compare the distance with the baseline.
 GroundStatus classifyGround(int distance) {
-  if (distance < (int)groundBaselineMm - GROUND_TOLERANCE) return GROUND_RAISED;
-  if (distance > (int)groundBaselineMm + GROUND_TOLERANCE) return GROUND_DROP;
+  int shorter = (int)groundBaselineMm - distance;  // > 0: floor nearer than normal
+  if (shorter > STEP_UP_MAX_MM) return GROUND_OBSTACLE;
+  if (shorter > GROUND_TOLERANCE) return GROUND_RAISED;
+  if (-shorter > GROUND_TOLERANCE) return GROUND_DROP;
+  return GROUND_NORMAL;
+}
+
+// Tilt-compensated: height of the surface the beam hits, for a reading at the current lean.
+float groundHeightAt(int distance) {
+  return sensorHeightMm - distance * sinf((mountAngleDeg + currentLeanDeg) * DEG_TO_RAD);
+}
+
+GroundStatus classifyHeight(float heightMm) {
+  if (heightMm > GROUND_OBSTACLE_HEIGHT_MM) return GROUND_OBSTACLE;
+  if (heightMm > GROUND_STEP_HEIGHT_MM) return GROUND_RAISED;
+  if (heightMm < -GROUND_STEP_HEIGHT_MM) return GROUND_DROP;
   return GROUND_NORMAL;
 }
 
@@ -1013,6 +1153,11 @@ bool standingStill() {
   return mpuIsValid(millis()) && currentPosture == POSTURE_STANDING && !walkingDetected && !groundDetectionPaused;
 }
 
+// Lean step: held still in a slight forward lean (posture may read FORWARD).
+bool heldStill() {
+  return mpuIsValid(millis()) && !walkingDetected && !groundDetectionPaused;
+}
+
 const char* commandStatusName(uint8_t s) {
   switch (s) {
     case CMD_STARTED: return "STARTED";
@@ -1021,6 +1166,7 @@ const char* commandStatusName(uint8_t s) {
     case CMD_FAIL_NO_GROUND: return "FAILED (no ground reading)";
     case CMD_FAIL_UNSTABLE: return "FAILED (readings unsteady)";
     case CMD_FAIL_OUT_OF_RANGE: return "FAILED (out of range)";
+    case CMD_FAIL_LEAN: return "FAILED (lean not 4-20 deg, or no stand step)";
     default: return "UNKNOWN COMMAND";
   }
 }
@@ -1033,12 +1179,41 @@ void sendCommandReply(uint8_t command, uint8_t status) {
   Serial.printf("Command 0x%02X: %s, ground baseline %u mm\n", command, commandStatusName(status), groundBaselineMm);
 }
 
+bool tiltModelPlausible(float alpha, float height) {
+  return alpha >= MOUNT_ANGLE_MIN_DEG && alpha <= MOUNT_ANGLE_MAX_DEG &&
+         height >= SENSOR_HEIGHT_MIN_MM && height <= SENSOR_HEIGHT_MAX_MM;
+}
+
 void loadGroundBaseline() {
   prefs.begin("dhrishti", false);
   uint16_t saved = prefs.getUShort("gbase", 0);
   bool valid = saved >= BASELINE_MIN_MM && saved <= BASELINE_MAX_MM;
   groundBaselineMm = valid ? saved : GROUND_BASELINE;
   Serial.printf("Ground baseline: %u mm (%s)\n", groundBaselineMm, valid ? "calibrated" : "default");
+
+  haveStandLean = valid && prefs.isKey("glean1");
+  standLeanDeg = haveStandLean ? prefs.getFloat("glean1", 0) : 0;
+  mountAngleDeg = prefs.getFloat("galpha", 0);
+  sensorHeightMm = prefs.getFloat("gheight", 0);
+  tiltModelValid = haveStandLean && prefs.getBool("gtilt", false) && tiltModelPlausible(mountAngleDeg, sensorHeightMm);
+  if (tiltModelValid) {
+    Serial.printf("Tilt model: mount angle %.1f deg, sensor height %.0f mm (tilt-compensated)\n",
+                  mountAngleDeg, sensorHeightMm);
+  } else {
+    Serial.println("Tilt model: none (do the 2-step ground calibration)");
+  }
+}
+
+void startCalibration(uint8_t command) {
+  calibrating = true;
+  calibrationCommand = command;
+  calibrationStart = millis();
+  calibrationSum = 0;
+  calibrationCount = 0;
+  calibrationMin = 0xFFFF;
+  calibrationMax = 0;
+  calibrationLeanSum = 0;
+  sendCommandReply(command, CMD_STARTED);
 }
 
 void handleCommand() {
@@ -1061,13 +1236,24 @@ void handleCommand() {
         sendCommandReply(CMD_CALIBRATE_GROUND, CMD_FAIL_MOVING);
         break;
       }
-      calibrating = true;
-      calibrationStart = millis();
-      calibrationSum = 0;
-      calibrationCount = 0;
-      calibrationMin = 0xFFFF;
-      calibrationMax = 0;
-      sendCommandReply(CMD_CALIBRATE_GROUND, CMD_STARTED);
+      startCalibration(CMD_CALIBRATE_GROUND);
+      break;
+
+    case CMD_CALIBRATE_LEAN:
+      if (calibrating) break;
+      if (!downwardReady) {
+        sendCommandReply(CMD_CALIBRATE_LEAN, CMD_FAIL_NO_GROUND);
+        break;
+      }
+      if (!haveStandLean) {  // the stand step must come first
+        sendCommandReply(CMD_CALIBRATE_LEAN, CMD_FAIL_LEAN);
+        break;
+      }
+      if (!heldStill()) {
+        sendCommandReply(CMD_CALIBRATE_LEAN, CMD_FAIL_MOVING);
+        break;
+      }
+      startCalibration(CMD_CALIBRATE_LEAN);
       break;
 
     default:
@@ -1078,44 +1264,98 @@ void handleCommand() {
 void addCalibrationSample(uint16_t distance) {
   calibrationSum += distance;
   calibrationCount++;
+  calibrationLeanSum += currentLeanDeg;
   if (distance < calibrationMin) calibrationMin = distance;
   if (distance > calibrationMax) calibrationMax = distance;
+}
+
+void finishStandCalibration(uint16_t mean, float lean) {
+  groundBaselineMm = mean;
+  standLeanDeg = lean;
+  haveStandLean = true;
+  prefs.putUShort("gbase", groundBaselineMm);
+  prefs.putFloat("glean1", standLeanDeg);
+  Serial.printf("Stand step: %u samples, %u..%u mm, mean %u mm at lean %.1f deg\n",
+                calibrationCount, calibrationMin, calibrationMax, mean, lean);
+
+  // The mount angle doesn't change when re-calibrating: update only the height.
+  if (tiltModelValid) {
+    float height = mean * sinf((mountAngleDeg + lean) * DEG_TO_RAD);
+    if (tiltModelPlausible(mountAngleDeg, height)) {
+      sensorHeightMm = height;
+      prefs.putFloat("gheight", sensorHeightMm);
+      Serial.printf("Tilt model: height updated to %.0f mm\n", sensorHeightMm);
+    } else {
+      tiltModelValid = false;
+      prefs.putBool("gtilt", false);
+      Serial.println("Tilt model: no longer plausible, cleared (redo the lean step)");
+    }
+  }
+  sendCommandReply(CMD_CALIBRATE_GROUND, CMD_OK);
+}
+
+void finishLeanCalibration(uint16_t mean, float lean) {
+  // Flat floor: d = H / sin(alpha + delta). Two points (stand, lean) give alpha and H.
+  float d1 = groundBaselineMm, l1 = standLeanDeg * DEG_TO_RAD;
+  float d2 = mean, l2 = lean * DEG_TO_RAD;
+  float leanChange = lean - standLeanDeg;
+  Serial.printf("Lean step: %u samples, %u..%u mm, mean %u mm at lean %.1f deg (%.1f deg more than standing)\n",
+                calibrationCount, calibrationMin, calibrationMax, mean, lean, leanChange);
+
+  if (leanChange < LEAN_CAL_MIN_DEG || leanChange > LEAN_CAL_MAX_DEG) {
+    sendCommandReply(CMD_CALIBRATE_LEAN, CMD_FAIL_LEAN);
+    return;
+  }
+  float alpha = atan2f(d2 * sinf(l2) - d1 * sinf(l1), d1 * cosf(l1) - d2 * cosf(l2)) * RAD_TO_DEG;
+  float height = d1 * sinf((alpha + standLeanDeg) * DEG_TO_RAD);
+  Serial.printf("Fitted: mount angle %.1f deg, sensor height %.0f mm\n", alpha, height);
+  if (!tiltModelPlausible(alpha, height)) {
+    sendCommandReply(CMD_CALIBRATE_LEAN, CMD_FAIL_OUT_OF_RANGE);
+    return;
+  }
+  mountAngleDeg = alpha;
+  sensorHeightMm = height;
+  tiltModelValid = true;
+  prefs.putFloat("galpha", mountAngleDeg);
+  prefs.putFloat("gheight", sensorHeightMm);
+  prefs.putBool("gtilt", true);
+  sendCommandReply(CMD_CALIBRATE_LEAN, CMD_OK);
 }
 
 void updateCalibration() {
   if (!calibrating) return;
 
-  if (!standingStill()) {
+  bool lean = calibrationCommand == CMD_CALIBRATE_LEAN;
+  if (lean ? !heldStill() : !standingStill()) {
     calibrating = false;
     resetGroundFilter();
-    sendCommandReply(CMD_CALIBRATE_GROUND, CMD_FAIL_MOVING);
+    sendCommandReply(calibrationCommand, CMD_FAIL_MOVING);
     return;
   }
   if (millis() - calibrationStart < CALIBRATION_MS) return;
 
   calibrating = false;
-  resetGroundFilter();  // re-classify from fresh samples with the new baseline
+  resetGroundFilter();  // re-classify from fresh samples with the new values
 
   if (calibrationCount < CALIBRATION_MIN_SAMPLES) {
-    sendCommandReply(CMD_CALIBRATE_GROUND, CMD_FAIL_NO_GROUND);
+    sendCommandReply(calibrationCommand, CMD_FAIL_NO_GROUND);
     return;
   }
-  if (calibrationMax - calibrationMin > CALIBRATION_MAX_SPREAD_MM) {
+  if (calibrationMax - calibrationMin > (lean ? LEAN_CAL_MAX_SPREAD_MM : CALIBRATION_MAX_SPREAD_MM)) {
     Serial.printf("Calibration spread %u..%u mm\n", calibrationMin, calibrationMax);
-    sendCommandReply(CMD_CALIBRATE_GROUND, CMD_FAIL_UNSTABLE);
+    sendCommandReply(calibrationCommand, CMD_FAIL_UNSTABLE);
     return;
   }
   uint16_t mean = (uint16_t)(calibrationSum / calibrationCount);
+  float meanLean = calibrationLeanSum / calibrationCount;
   if (mean < BASELINE_MIN_MM || mean > BASELINE_MAX_MM) {
     Serial.printf("Calibration average %u mm out of range\n", mean);
-    sendCommandReply(CMD_CALIBRATE_GROUND, CMD_FAIL_OUT_OF_RANGE);
+    sendCommandReply(calibrationCommand, CMD_FAIL_OUT_OF_RANGE);
     return;
   }
 
-  groundBaselineMm = mean;
-  prefs.putUShort("gbase", groundBaselineMm);
-  Serial.printf("Calibration: %u samples, %u..%u mm\n", calibrationCount, calibrationMin, calibrationMax);
-  sendCommandReply(CMD_CALIBRATE_GROUND, CMD_OK);
+  if (lean) finishLeanCalibration(mean, meanLean);
+  else finishStandCalibration(mean, meanLean);
 }
 
 // =====================================================
@@ -1130,6 +1370,11 @@ void readDownwardSensor() {
 
   if (!downwardSensor.dataReady()) return;
 
+#if DEBUG_SERIAL
+  downwardSensor.VL53L1X_GetRangeStatus(&dbgDownStatus);
+  downwardSensor.VL53L1X_GetSignalRate(&dbgDownSignal);
+  downwardSensor.VL53L1X_GetAmbientRate(&dbgDownAmbient);
+#endif
   int16_t distance = downwardSensor.distance();
   downwardSensor.clearInterrupt();
 
@@ -1153,13 +1398,22 @@ void readDownwardSensor() {
   if (groundDetectionPaused) return;
 
   groundReadings[groundIndex] = distance;
+  // Height with the lean at this moment (the MPU is read at 20 Hz, this at ~28 Hz).
+  groundHeights[groundIndex] = tiltModelValid ? groundHeightAt(distance) : 0;
+  lastGroundHeightMm = (int)groundHeights[groundIndex];
   groundIndex = (groundIndex + 1) % AVERAGE_SAMPLES;
   if (groundCount < AVERAGE_SAMPLES) {
     groundCount++;
   }
 
   groundAvgMm = (uint16_t)calculateGroundAverage();
-  groundClass = groundCount < AVERAGE_SAMPLES ? GROUND_NOT_ENOUGH_SAMPLES : classifyGround(groundAvgMm);
+  if (groundCount < AVERAGE_SAMPLES) {
+    groundClass = GROUND_NOT_ENOUGH_SAMPLES;
+  } else if (tiltModelValid && mpuIsValid(millis())) {
+    groundClass = classifyHeight(median3(groundHeights[0], groundHeights[1], groundHeights[2]));
+  } else {
+    groundClass = classifyGround(calculateGroundMedian());  // no tilt model / MPU down
+  }
 }
 
 // =====================================================
@@ -1221,6 +1475,9 @@ void sendPacket() {
   // One readable line with every input, 5 times a second. 0 mm / "--" = no valid reading.
   if (++debugPacketCount >= DEBUG_PRINT_EVERY) {
     debugPacketCount = 0;
+    Serial.printf("          DOWN status=%u signal=%u ambient=%u kcps | lean=%5.1f deg surface=%5d mm%s\n",
+                  dbgDownStatus, dbgDownSignal, dbgDownAmbient, currentLeanDeg, lastGroundHeightMm,
+                  tiltModelValid ? "" : " (no tilt model)");
     Serial.printf("[%6.1fs] FWD L=%4u C=%4u R=%4u mm %2uHz %s| DOWN raw=%4u avg=%4u base=%4u %-7s %s%s| "
                   "MPU acc=%6d %6d %6d gyro=%6.1f %6.1f %6.1f dps angle=%5.1f %-8s %s%s%s| BLE %s\n",
                   now / 1000.0f,
@@ -1317,6 +1574,7 @@ void loop() {
     readDownwardSensor();
   }
 
+  retryMPU();
   if (mpuReady && millis() - lastMPURead >= MPU_READ_INTERVAL) {
     lastMPURead = millis();
     readMPU6050();

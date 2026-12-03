@@ -73,5 +73,16 @@ class CommandReplyTest {
     fun commandBytesMatchFirmware() {
         assertEquals(0x01.toByte(), CommandReply.Command.CALIBRATE_GROUND.code)
         assertEquals(0x02.toByte(), CommandReply.Command.REPORT_BASELINE.code)
+        assertEquals(0x03.toByte(), CommandReply.Command.CALIBRATE_LEAN.code)
+    }
+
+    @Test
+    fun parsesLeanReplies() {
+        val ok = CommandReply.parse(bytes(0x03, 0x01, 0x40, 0x06))!!
+        assertEquals(CommandReply.Command.CALIBRATE_LEAN, ok.command)
+        assertEquals(CommandReply.Status.OK, ok.status)
+        val bad = CommandReply.parse(bytes(0x03, 0x07, 0x40, 0x06))!!
+        assertEquals(CommandReply.Status.FAIL_LEAN, bad.status)
+        assertTrue(bad.isFinal)
     }
 }

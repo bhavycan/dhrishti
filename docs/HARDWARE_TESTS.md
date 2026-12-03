@@ -60,7 +60,9 @@ Or from a terminal in `android/`:
 6. Double-tap: "Navigation stopped".
 
 7. **Ground calibration.** Wear the unit, navigate, stand straight on flat floor, tap **Calibrate ground**.
-   Hear "Calibrating ground. Stand straight and still." then "Ground calibrated". The ground line shows the new `base … mm`.
+   Hear "Calibrating ground. Stand straight and still.", then "Now lean slightly forward, and hold still." (lean ~5–10°),
+   then "Ground calibrated". The ground line shows the new `base … mm`. Afterwards, leaning forward and back on flat
+   floor must give no step alerts.
    Tapping it while walking or holding the unit flat → "Calibration failed. Stand straight and still…". The baseline
    survives switching the ESP32 off and on.
 

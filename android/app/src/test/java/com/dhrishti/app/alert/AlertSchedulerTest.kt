@@ -170,6 +170,50 @@ class AlertSchedulerTest {
         assertEquals(listOf("Obstacle, center, 1 meter"), h.packets(packet(left = 900, center = 800, right = 1100), n = 3))
     }
 
+    // ------------------------------------------------------------------ low obstacle (downward sensor)
+
+    @Test
+    fun lowObstacleSeenOnlyByDownwardSensorIsAnObstacleNotAStep() {
+        val h = Harness()
+        // Forward sensor sees nothing; the downward beam is cut short by something low in front.
+        assertEquals(listOf("Obstacle, center, very close"), h.packets(packet(ground = GroundStatus.OBSTACLE), n = 2))
+        val u = h.spoken.single()
+        assertEquals(Priority.P0, u.priority)
+        assertTrue(u.flush)
+        assertNull(u.hazard) // no step hazard tone
+    }
+
+    @Test
+    fun lowObstacleIsDebouncedLikeOtherGroundHazards() {
+        val h = Harness()
+        assertTrue(h.packets(packet(ground = GroundStatus.OBSTACLE), n = 1).isEmpty())
+    }
+
+    @Test
+    fun lowObstacleNotRepeatedWithinGroundCooldown() {
+        val h = Harness()
+        h.packets(packet(ground = GroundStatus.OBSTACLE), n = 2)
+        h.finishSpeech()
+        assertTrue(h.packets(packet(ground = GroundStatus.OBSTACLE), n = 20).isEmpty()) // 1 s later
+    }
+
+    @Test
+    fun lowObstacleLeftToForwardSensorWhenItAlreadySeesSomethingClose() {
+        val h = Harness()
+        // The forward sensor sees it at 0.8 m: its own alert ("…1 meter") covers it.
+        val said = h.packets(packet(center = 800, ground = GroundStatus.OBSTACLE), n = 6)
+        assertEquals(listOf("Obstacle, center, 1 meter"), said)
+    }
+
+    @Test
+    fun lowObstacleAlertCoversTheForwardCenterZone() {
+        val h = Harness()
+        h.packets(packet(ground = GroundStatus.OBSTACLE), n = 2)
+        h.finishSpeech()
+        // Right after, the forward sensor picks it up farther than "very close": not said again.
+        assertTrue(h.packets(packet(center = 1200), n = 10).isEmpty())
+    }
+
     @Test
     fun staleSensorResetsDebounceAndSuppresses() {
         val h = Harness()
@@ -207,11 +251,43 @@ class AlertSchedulerTest {
     }
 
     @Test
-    fun hazardCooldownThreeSeconds() {
+    fun groundHazardSaidOnceWhileItPersists() {
         val h = Harness()
-        h.packets(packet(ground = GroundStatus.DROP), n = 2)
-        assertTrue(h.packets(packet(ground = GroundStatus.DROP), n = 58).isEmpty())   // to 2.95 s
         assertEquals(listOf("Step down ahead"), h.packets(packet(ground = GroundStatus.DROP), n = 2))
+        // Standing at the edge for ~9.9 s more: silent (it was every 3 s before).
+        assertTrue(h.packets(packet(ground = GroundStatus.DROP), n = 196).isEmpty())
+    }
+
+    @Test
+    fun persistingGroundHazardRepeatsAfterTenSeconds() {
+        val h = Harness()
+        h.packets(packet(ground = GroundStatus.DROP), n = 2)                          // said at 0.1 s
+        assertTrue(h.packets(packet(ground = GroundStatus.DROP), n = 199).isEmpty())  // to 10.05 s
+        assertEquals(listOf("Step down ahead"), h.packets(packet(ground = GroundStatus.DROP), n = 1)) // 10.1 s
+    }
+
+    @Test
+    fun groundHazardRearmsAfterOneSecondClear() {
+        val h = Harness()
+        h.packets(packet(ground = GroundStatus.RAISED), n = 2)
+        h.packets(packet(ground = GroundStatus.NORMAL), n = 20) // 1 s of normal floor
+        assertEquals(listOf("Step up ahead"), h.packets(packet(ground = GroundStatus.RAISED), n = 2))
+    }
+
+    @Test
+    fun briefGapDoesNotRearmGroundHazard() {
+        val h = Harness()
+        h.packets(packet(ground = GroundStatus.RAISED), n = 2)
+        h.packets(packet(ground = GroundStatus.NORMAL), n = 10) // only 0.5 s: sway, not a new step
+        assertTrue(h.packets(packet(ground = GroundStatus.RAISED), n = 20).isEmpty())
+    }
+
+    @Test
+    fun lowObstacleAlsoSaidOnce() {
+        val h = Harness()
+        h.packets(packet(ground = GroundStatus.OBSTACLE), n = 2)
+        h.finishSpeech()
+        assertTrue(h.packets(packet(ground = GroundStatus.OBSTACLE), n = 150).isEmpty()) // ~7.5 s more
     }
 
     @Test

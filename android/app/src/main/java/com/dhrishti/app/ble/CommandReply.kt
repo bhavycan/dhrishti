@@ -14,6 +14,8 @@ data class CommandReply(
     enum class Command(val code: Byte) {
         CALIBRATE_GROUND(0x01),
         REPORT_BASELINE(0x02),
+        /** Second calibration step: lean slightly forward; teaches the unit its tilt model. */
+        CALIBRATE_LEAN(0x03),
         OTHER(0x00),
     }
 
@@ -25,6 +27,8 @@ data class CommandReply(
         FAIL_UNSTABLE(4),
         FAIL_OUT_OF_RANGE(5),
         UNKNOWN_COMMAND(6),
+        /** Lean step: not leaning forward the right amount (about 5-20 degrees). */
+        FAIL_LEAN(7),
         OTHER(-1),
     }
 

@@ -99,6 +99,32 @@ The plan marks this [STRETCH]; the user asked for it ahead of the rest because o
   - Known limit: if the unit restarts *while connected*, Android takes ~5 s to notice the old link is gone (its supervision timeout), so "Sensor connected" comes ~6 s after the restart.
 - **`launchMode="singleTask"`** on MainActivity. Starting the app from adb and then from the launcher created a second activity, giving two ViewModels, two BLE clients, double speech and two tone engines. Now every launch returns to the one instance (verified: 3 launches → 1 "Dhrishti started").
 
+## Low obstacle vs step up; sunlight (2026-12-03)
+
+- **Low obstacles seen only by the downward sensor** (a box or bag the forward sensor looks over) used to be announced as "Step up ahead".
+  - A step of height *h* shortens the downward reading by at most *h* / sin(beam angle): about 180–350 mm for steps and kerbs up to ~25 cm.
+  - **New ground status `GROUND_OBSTACLE` (6)** when the reading is more than **`STEP_UP_MAX_MM` = 400 mm** shorter than the baseline. 150–400 mm shorter is still RAISED. It's a new enum value, not a new field: older apps read it as UNKNOWN (no alert), so the packet stays v1.
+  - The app says **"Obstacle, center, very close"** (P0, interrupts). It's left to the forward sensor's own alert if that already sees something within 1 m in the center, and when spoken it also puts the forward center zone on cooldown.
+- **Ground classification uses the median of the last 3 readings**, not the mean (the mean is still sent as `groundAvgMm`). When an obstacle cuts in, the mean passes through the step-up band for a sample or two; the median jumps straight to it.
+- *Tuning:* `STEP_UP_MAX_MM` depends on the mount angle. Check with a box and a real step indoors.
+- **Sunlight (tested outdoors, 13:00).** Both ToF sensors lose anything beyond ~0.5–1 m: the downward sensor read 0/25 valid (status 2 signal fail, 1 sigma fail) with ambient ≈ 10,500–17,700 kcps; the forward sensor saw nothing. A hand close by still measured. A 100 ms downward timing budget only raised valid readings from 8% to 15%, so it stays at **33 ms** (faster indoors).
+  - Out of scope for v1 (plan §2: indoor demo). Outdoor use needs hardware (sunshades, or sensors rated for sunlight).
+  - The debug log now prints the downward range status, signal and ambient rate, so this shows up immediately.
+- **Loose wiring found while wearing the unit:** the MPU6050 stopped responding ("MPU reading failed", then "MPU wake-up failed") and the I2C bus was held low. Re-seating the wires fixed it. Wearable use needs soldered or latched connections.
+- **Calibration rejects are working as designed:** NOT_STILL while the MPU was down (it can't confirm standing still), NO_GROUND / OUT_OF_RANGE with the beam blocked or in sunlight.
+
+## Tilt-compensated ground, say-once alerts, MPU reconnect (2026-12-03, at the user's request)
+
+- **Problem:** the raw downward distance changes by ~40 mm per degree of lean, so normal body sway crossed the ±150 mm baseline band and gave false "Step up / Step down ahead".
+- **Two-step calibration.** Tap **Calibrate ground**: stand straight and still (command `0x01`, saves the baseline and the lean δ1), then "Now lean slightly forward, and hold still" (command `0x03`, lean 4–20°).
+  - From the two (distance, lean) pairs the firmware solves the beam's mount angle α = atan2(d2·sinδ2 − d1·sinδ1, d1·cosδ1 − d2·cosδ2) and the sensor height H = d1·sin(α+δ1). Accepted only for α 15–85° and H 500–2200 mm, otherwise `CMD_FAIL_LEAN` (7) and the standing baseline alone is kept.
+  - Saved in NVS (`galpha`, `gheight`, `gtilt`). First hardware fit: α = 38.3°, H = 1187 mm.
+- **Classification with the model:** surface height z = H − d·sin(α+δ), δ = the signed forward lean from the MPU6050 (rotation about STANDING × FORWARD). |z| ≤ 100 mm NORMAL, 100–250 mm RAISED, > 250 mm OBSTACLE, < −100 mm DROP. Without a lean fit (or with the MPU missing) it falls back to the baseline ± 150 mm / 400 mm rule above.
+  - Verified: on flat floor the raw reading moved 1631 → ~1800 mm while leaning, and z stayed 0–37 mm (NORMAL), where the old rule would have said "Step down".
+  - Limit: a slow lean of a few degrees and a ~15 cm step can still look alike for a moment; the 100 mm band is the compromise.
+- **Say once (app).** A ground hazard is spoken once and repeated only every `GROUND_REPEAT_MS` = 10 s while it lasts. Once it has been gone for `GROUND_REARM_MS` = 1 s (measured from when it was last seen) it is re-armed, so the next one is spoken straight away.
+- **MPU6050 auto-reconnect** (instead of skipping its init). While missing, the firmware retries the init every `MPU_RETRY_MS` = 1 s; after `MPU_MAX_READ_FAILS` = 10 failed reads in a row (0.5 s) it drops the MPU and starts retrying. No restart needed after a loose wire is re-seated. Body posture and the lean fit read INVALID / fall back while it is down.
+
 ### Not verified yet (needs hardware)
 - Nothing above has run on the ESP32 or the S20 FE yet. The firmware compiles; the app builds, passes lint (0 errors) and 100 JVM unit tests. Camera, GPU, TTS and AudioTrack behaviour are untested.
 - The firmware packer (`packet.h`) and the app parser (`SensorPacket.kt`) are both written against the §6.3 table; the app test uses a hand-built byte array. There's no host C compiler here to cross-test them, so the first real packet on the status screen is the end-to-end check.

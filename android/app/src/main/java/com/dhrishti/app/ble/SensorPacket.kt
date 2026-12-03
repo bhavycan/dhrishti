@@ -4,7 +4,10 @@ package com.dhrishti.app.ble
 enum class Zone { LEFT, CENTER, RIGHT }
 
 enum class GroundStatus {
-    NORMAL, RAISED, DROP, PAUSED, INVALID, NOT_ENOUGH_SAMPLES, UNKNOWN;
+    NORMAL, RAISED, DROP, PAUSED, INVALID, NOT_ENOUGH_SAMPLES,
+    /** The downward beam is cut much shorter than any step: something low right in front. */
+    OBSTACLE,
+    UNKNOWN;
 
     companion object {
         fun fromCode(code: Int): GroundStatus = when (code) {
@@ -14,6 +17,7 @@ enum class GroundStatus {
             3 -> PAUSED
             4 -> INVALID
             5 -> NOT_ENOUGH_SAMPLES
+            6 -> OBSTACLE
             else -> UNKNOWN
         }
     }

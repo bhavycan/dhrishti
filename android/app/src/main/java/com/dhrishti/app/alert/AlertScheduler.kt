@@ -43,6 +43,8 @@ class AlertScheduler(private val phrases: Phrases) {
     private class Spoken(val atMs: Long, val band: Int)
 
     private val cooldowns = HashMap<String, Spoken>()
+    /** Ground hazard keys that were spoken -> when that hazard was last present. */
+    private val groundLastSeen = HashMap<String, Long>()
 
     private class Candidate(
         val key: String,
@@ -62,7 +64,7 @@ class AlertScheduler(private val phrases: Phrases) {
     fun onPacket(p: SensorPacket) {
         lastPacket = p
 
-        val g = p.groundStatus.takeIf { p.downValid && (it == GroundStatus.DROP || it == GroundStatus.RAISED) }
+        val g = p.groundStatus.takeIf { p.downValid && it in GROUND_ALERTS }
         if (g != null && g == groundStatus) {
             groundCount++
         } else {
@@ -95,11 +97,13 @@ class AlertScheduler(private val phrases: Phrases) {
         objects = emptyList()
         objectsAtMs = Long.MIN_VALUE
         cooldowns.clear()
+        groundLastSeen.clear()
     }
 
     // ------------------------------------------------------------------ decision
 
     fun poll(nowMs: Long, speaking: Boolean): Utterance? {
+        rearmClearedGroundHazards(nowMs)
         val best = candidates(nowMs)
             .filter { eligible(it, nowMs) }
             .minWithOrNull(compareBy<Candidate> { it.priority }.thenBy(nullsLast()) { it.distanceMm })
@@ -111,6 +115,25 @@ class AlertScheduler(private val phrases: Phrases) {
         cooldowns[best.key] = Spoken(nowMs, best.band)
         for ((key, band) in best.alsoCovers) cooldowns[key] = Spoken(nowMs, band)
         return Utterance(best.text, best.priority, flush = urgent, hazard = best.hazard)
+    }
+
+    /**
+     * Ground hazards are said once (then again only every [GROUND_REPEAT_MS] while they
+     * persist). One that has been gone for [GROUND_REARM_MS] is re-armed, so the next
+     * step is announced at once; a shorter gap is sway, not a new step.
+     */
+    private fun rearmClearedGroundHazards(nowMs: Long) {
+        val present = groundStatus?.let { groundKey(it) }
+        val spoken = cooldowns.keys.filter { it.startsWith(GROUND_KEY_PREFIX) }
+        for (key in spoken) {
+            // Measured from the last time the hazard was seen (or said).
+            val lastSeen = if (key == present) nowMs else groundLastSeen[key] ?: cooldowns.getValue(key).atMs
+            groundLastSeen[key] = lastSeen
+            if (nowMs - lastSeen >= GROUND_REARM_MS) {
+                cooldowns.remove(key)
+                groundLastSeen.remove(key)
+            }
+        }
     }
 
     private fun eligible(c: Candidate, nowMs: Long): Boolean {
@@ -125,8 +148,26 @@ class AlertScheduler(private val phrases: Phrases) {
         // P0: ground hazards, held for GROUND_DEBOUNCE consecutive packets.
         val g = groundStatus
         if (g != null && groundCount >= GROUND_DEBOUNCE) {
-            val text = if (g == GroundStatus.DROP) phrases.stepDown else phrases.stepUp
-            out += Candidate("ground:$g", text, Priority.P0, null, 0, HAZARD_COOLDOWN_MS, hazard = g)
+            if (g == GroundStatus.OBSTACLE) {
+                // Something low, right in front, that the forward sensor misses (it looks
+                // over it). If the forward sensor does see something close in the center,
+                // its own alert covers this.
+                val forwardCenter = p?.zoneMm(Zone.CENTER)
+                if (forwardCenter == null || forwardCenter > BLOCKED_MM) {
+                    out += Candidate(
+                        key = groundKey(g),
+                        text = phrases.objectAlert(null, Zone.CENTER, 0), // "Obstacle, center, very close"
+                        priority = Priority.P0,
+                        distanceMm = 0,
+                        band = 0,
+                        cooldownMs = GROUND_REPEAT_MS,
+                        alsoCovers = listOf(obstacleKey(Zone.CENTER) to obstacleBand(0)),
+                    )
+                }
+            } else {
+                val text = if (g == GroundStatus.DROP) phrases.stepDown else phrases.stepUp
+                out += Candidate(groundKey(g), text, Priority.P0, null, 0, GROUND_REPEAT_MS, hazard = g)
+            }
         }
 
         // Named objects (camera), only if the frame is recent.
@@ -186,9 +227,18 @@ class AlertScheduler(private val phrases: Phrases) {
         const val GROUND_DEBOUNCE = 2   // packets
         const val OBSTACLE_COOLDOWN_MS = 4_000L
         const val OBJECT_COOLDOWN_MS = 4_000L
-        const val HAZARD_COOLDOWN_MS = 3_000L
+        /** A ground hazard that persists is repeated this often (said once, not every 3 s). */
+        const val GROUND_REPEAT_MS = 10_000L
+        /** A ground hazard gone this long counts as cleared: the next one is said at once. */
+        const val GROUND_REARM_MS = 1_000L
         /** Camera objects older than this are ignored (stalled camera = no stale names). */
         const val OBJECT_MAX_AGE_MS = 700L
+
+        private val GROUND_ALERTS = setOf(GroundStatus.DROP, GroundStatus.RAISED, GroundStatus.OBSTACLE)
+
+        private const val GROUND_KEY_PREFIX = "ground:"
+
+        private fun groundKey(g: GroundStatus) = "$GROUND_KEY_PREFIX$g"
 
         private fun obstacleKey(z: Zone) = "obs:$z"
 

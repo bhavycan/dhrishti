@@ -178,7 +178,8 @@ private fun StatusLines(state: UiState) {
                     if (p.downValid) mm(p.groundAvgMm) else noData,
                     mm(state.groundBaselineMm),
                 ),
-                highlight = p.groundStatus == GroundStatus.DROP || p.groundStatus == GroundStatus.RAISED,
+                highlight = p.groundStatus == GroundStatus.DROP || p.groundStatus == GroundStatus.RAISED ||
+                    p.groundStatus == GroundStatus.OBSTACLE,
             )
             val extras = buildString {
                 if (p.walking) append(stringResource(R.string.status_walking)).append(' ')

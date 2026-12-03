@@ -71,6 +71,14 @@ class SensorPacketTest {
     }
 
     @Test
+    fun groundObstacleCode() {
+        val b = known.copyOf()
+        b[3] = 6 // GROUND_OBSTACLE in packet.h
+        val p = (SensorPacket.parse(b) as SensorPacket.ParseResult.Ok).packet
+        assertEquals(GroundStatus.OBSTACLE, p.groundStatus)
+    }
+
+    @Test
     fun unknownEnumCodesMapToUnknown() {
         val b = known.copyOf()
         b[3] = 9

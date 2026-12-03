@@ -219,22 +219,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         while (true) {
             val reply = ble.pollReply() ?: break
-            val result = calibration.onReply(reply) ?: continue
-            Log.i("Ground calibration: ${result.outcome}, baseline ${result.baselineMm} mm")
-            say(
-                when (result.outcome) {
-                    CalibrationFlow.Outcome.OK -> R.string.say_calib_done
-                    CalibrationFlow.Outcome.NOT_STILL -> R.string.say_calib_not_still
-                    CalibrationFlow.Outcome.NO_GROUND -> R.string.say_calib_no_ground
-                    CalibrationFlow.Outcome.UNSTABLE -> R.string.say_calib_unstable
-                    CalibrationFlow.Outcome.OUT_OF_RANGE -> R.string.say_calib_out_of_range
-                    CalibrationFlow.Outcome.UNSUPPORTED -> R.string.say_calib_unsupported
-                },
-                flush = true,
-            )
+            when (val step = calibration.onReply(reply, now)) {
+                null -> Unit
+                CalibrationFlow.Step.LeanInstruction -> {
+                    Log.i("Ground calibration: stand step OK (${reply.baselineMm} mm), lean step next")
+                    say(R.string.say_calib_lean, flush = true)
+                }
+                is CalibrationFlow.Step.Done -> {
+                    val result = step.result
+                    Log.i("Ground calibration: ${result.outcome}, baseline ${result.baselineMm} mm")
+                    say(
+                        when (result.outcome) {
+                            CalibrationFlow.Outcome.OK,
+                            CalibrationFlow.Outcome.OK_STANDING_ONLY -> R.string.say_calib_done
+                            CalibrationFlow.Outcome.NOT_STILL -> R.string.say_calib_not_still
+                            CalibrationFlow.Outcome.NO_GROUND -> R.string.say_calib_no_ground
+                            CalibrationFlow.Outcome.UNSTABLE -> R.string.say_calib_unstable
+                            CalibrationFlow.Outcome.OUT_OF_RANGE -> R.string.say_calib_out_of_range
+                            CalibrationFlow.Outcome.UNSUPPORTED -> R.string.say_calib_unsupported
+                            CalibrationFlow.Outcome.LEAN_FAILED -> R.string.say_calib_lean_failed
+                        },
+                        flush = true,
+                    )
+                }
+            }
         }
         when (calibration.tick(now, speech.isSpeaking)) {
-            CalibrationFlow.Action.SEND_COMMAND -> ble.sendCommand(CommandReply.Command.CALIBRATE_GROUND)
+            CalibrationFlow.Action.SEND_STAND -> ble.sendCommand(CommandReply.Command.CALIBRATE_GROUND)
+            CalibrationFlow.Action.SEND_LEAN -> ble.sendCommand(CommandReply.Command.CALIBRATE_LEAN)
             CalibrationFlow.Action.TIMED_OUT -> {
                 Log.w("Ground calibration: no reply")
                 say(R.string.say_calib_no_reply, flush = true)

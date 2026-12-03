@@ -23,6 +23,10 @@ enum GroundStatus : uint8_t {
   GROUND_PAUSED = 3,
   GROUND_INVALID = 4,
   GROUND_NOT_ENOUGH_SAMPLES = 5,
+  // Downward reading far shorter than any step could make it: something low right
+  // in front (that the forward sensor looks over). Added after v1 shipped; older
+  // apps read it as unknown (no alert), so PACKET_VERSION stays 1.
+  GROUND_OBSTACLE = 6,
 };
 
 enum Posture : uint8_t {
@@ -56,6 +60,10 @@ struct SensorPacketData {
 // ---------------------------------------------------------------------------
 #define CMD_CALIBRATE_GROUND 0x01  // average the downward sensor for 2 s -> new baseline
 #define CMD_REPORT_BASELINE 0x02   // reply with the current baseline (status OK)
+// Second calibration step (after 0x01): average while leaning ~10 deg forward; from
+// the two (distance, lean) pairs the unit learns its mount angle + height, so ground
+// detection is tilt-compensated. Needs a 0x01 calibration first.
+#define CMD_CALIBRATE_LEAN 0x03
 #define COMMAND_REPLY_SIZE 4
 
 enum CommandStatus : uint8_t {
@@ -66,6 +74,7 @@ enum CommandStatus : uint8_t {
   CMD_FAIL_UNSTABLE = 4,      // readings spread too much
   CMD_FAIL_OUT_OF_RANGE = 5,  // average outside the plausible baseline range
   CMD_UNKNOWN = 6,            // unknown command byte
+  CMD_FAIL_LEAN = 7,          // lean step: lean outside ~4-20 deg, or no stand step yet
 };
 
 static inline void putU16(uint8_t* b, int off, uint16_t v) {
