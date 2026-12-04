@@ -6,6 +6,8 @@
     <string name="say_app_started">Dhrishti started</string>
     <string name="say_nav_started">Navigation started</string>
     <string name="say_nav_stopped">Navigation stopped</string>
+    <string name="say_object_names_on">Object names on</string>
+    <string name="say_object_names_off">Object names off. Sensor only.</string>
     <string name="say_sensor_connected">Sensor connected</string>
     <string name="say_sensor_disconnected">Sensor disconnected</string>
     <string name="say_sensor_not_connected">Sensor not connected</string>
@@ -80,4 +82,6 @@
     <string name="debug_view">Debug view</string>
     <string name="button_calibrate">Calibrate ground</string>
     <string name="button_calibrating">Calibrating… stand still</string>
+    <string name="button_object_names_on">Object names: ON</string>
+    <string name="button_object_names_off">Object names: OFF</string>
 </resources>

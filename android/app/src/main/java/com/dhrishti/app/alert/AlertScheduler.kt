@@ -40,6 +40,12 @@ class AlertScheduler(private val phrases: Phrases) {
     private var objects: List<FusedObject> = emptyList()
     private var objectsAtMs = Long.MIN_VALUE
 
+    /**
+     * Speak camera object names. When false the camera is ignored here: only the
+     * sensors speak, and a camera object no longer hides the sensor alert for its zone.
+     */
+    var objectNamesEnabled = true
+
     private class Spoken(val atMs: Long, val band: Int)
 
     private val cooldowns = HashMap<String, Spoken>()
@@ -171,7 +177,11 @@ class AlertScheduler(private val phrases: Phrases) {
         }
 
         // Named objects (camera), only if the frame is recent.
-        val objs = if (nowMs - objectsAtMs <= OBJECT_MAX_AGE_MS) objects.filter(FusionEngine::isPathRelevant) else emptyList()
+        val objs = if (objectNamesEnabled && nowMs - objectsAtMs <= OBJECT_MAX_AGE_MS) {
+            objects.filter(FusionEngine::isPathRelevant)
+        } else {
+            emptyList()
+        }
         val namedZones = objs.flatMapTo(HashSet()) { it.sensorZones }
         for (o in objs) {
             out += Candidate(

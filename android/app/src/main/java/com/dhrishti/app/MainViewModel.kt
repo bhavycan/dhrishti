@@ -55,6 +55,8 @@ data class UiState(
     /** The unit's ground baseline, once reported (needs calibration-capable firmware). */
     val groundBaselineMm: Int? = null,
     val calibrating: Boolean = false,
+    /** Camera object names are spoken (button); off = sensor output only. */
+    val objectNames: Boolean = false,
 )
 
 /** One analysed frame, for the debug overlay. */
@@ -92,6 +94,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val overlay: StateFlow<OverlayFrame?> = _overlay.asStateFlow()
 
     @Volatile private var running = false
+    @Volatile private var objectNames = false
     private val pendingStable = AtomicReference<Pair<List<FusedObject>, Long>?>(null)
 
     // Loop-only state.
@@ -155,7 +158,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         sensorWasFresh = fresh != null
 
-        // Camera -> scheduler.
+        // Camera -> scheduler (spoken only while the object names button is on).
+        scheduler.objectNamesEnabled = objectNames
         pendingStable.getAndSet(null)?.let { (stable, at) -> scheduler.onObjects(stable, at) }
 
         // System announcements (P0, interrupt).
@@ -347,6 +351,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _overlay.value = null
         say(R.string.say_nav_stopped, flush = true)
         Log.i("Navigation stopped")
+    }
+
+    /** "Object names" button (any thread): camera names spoken, or sensor output only. */
+    fun setObjectNames(on: Boolean) {
+        objectNames = on
+        _ui.update { it.copy(objectNames = on) }
+        say(if (on) R.string.say_object_names_on else R.string.say_object_names_off, flush = true)
+        Log.i("Object names ${if (on) "on" else "off"}")
     }
 
     fun setDebugView(on: Boolean) {

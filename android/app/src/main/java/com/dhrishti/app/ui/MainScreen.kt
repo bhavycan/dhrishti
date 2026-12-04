@@ -61,6 +61,7 @@ fun MainScreen(
     onToggle: () -> Unit,
     onDebugViewChange: (Boolean) -> Unit = {},
     onCalibrateGround: () -> Unit = {},
+    onObjectNamesChange: (Boolean) -> Unit = {},
     debugContent: @Composable () -> Unit = {},
 ) {
     val toggleLabel = stringResource(if (state.running) R.string.cd_stop else R.string.cd_start)
@@ -106,6 +107,14 @@ fun MainScreen(
         OutlinedButton(onClick = onCalibrateGround, modifier = Modifier.fillMaxWidth()) {
             Text(
                 stringResource(if (state.calibrating) R.string.button_calibrating else R.string.button_calibrate),
+                fontSize = 18.sp,
+            )
+        }
+
+        // Off: only the sensors speak. On: the camera's object names too.
+        OutlinedButton(onClick = { onObjectNamesChange(!state.objectNames) }, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                stringResource(if (state.objectNames) R.string.button_object_names_on else R.string.button_object_names_off),
                 fontSize = 18.sp,
             )
         }

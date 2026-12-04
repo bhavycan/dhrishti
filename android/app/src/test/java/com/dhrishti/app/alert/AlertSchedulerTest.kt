@@ -354,6 +354,35 @@ class AlertSchedulerTest {
         assertEquals(listOf("Chair, left, 0.5 meters", "Obstacle, center, 1 meter"), said)
     }
 
+    // ------------------------------------------------------------------ object names switch
+
+    @Test
+    fun objectNamesOffSaysNothingForCameraObjects() {
+        val h = Harness()
+        h.s.objectNamesEnabled = false
+        val person = listOf(obj("person", Zone.CENTER, 1500, setOf(Zone.CENTER)))
+        assertTrue(h.packets(packet(), n = 10, objects = person).isEmpty())
+    }
+
+    @Test
+    fun objectNamesOffLeavesTheSensorAlertForThatZone() {
+        val h = Harness()
+        h.s.objectNamesEnabled = false
+        val chair = listOf(obj("chair", Zone.CENTER, 1000, setOf(Zone.CENTER)))
+        // Not "Chair…", and the chair no longer hides the forward sensor's own alert.
+        assertEquals(listOf("Obstacle, center, 1 meter"), h.packets(packet(center = 1000), n = 3, objects = chair))
+    }
+
+    @Test
+    fun turningObjectNamesOnAnnouncesWhatIsInViewNow() {
+        val h = Harness()
+        h.s.objectNamesEnabled = false
+        val person = listOf(obj("person", Zone.CENTER, 1500, setOf(Zone.CENTER)))
+        assertTrue(h.packets(packet(), n = 5, objects = person).isEmpty())
+        h.s.objectNamesEnabled = true
+        assertEquals(listOf("Person, center, 1.5 meters"), h.packets(packet(), objects = person))
+    }
+
     @Test
     fun farSideObjectIsNotAnnouncedButPersonIs() {
         val h = Harness()
