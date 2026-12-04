@@ -129,3 +129,8 @@ The plan marks this [STRETCH]; the user asked for it ahead of the rest because o
 ### Not verified yet (needs hardware)
 - Nothing above has run on the ESP32 or the S20 FE yet. The firmware compiles; the app builds, passes lint (0 errors) and 100 JVM unit tests. Camera, GPU, TTS and AudioTrack behaviour are untested.
 - The firmware packer (`packet.h`) and the app parser (`SensorPacket.kt`) are both written against the §6.3 table; the app test uses a hand-built byte array. There's no host C compiler here to cross-test them, so the first real packet on the status screen is the end-to-end check.
+
+## Downward sensor: rejected readings, beam width (2026-12-04, at the user's request)
+- **Rejected readings no longer reset the ground filter.** `Adafruit_VL53L1X::distance()` already returns −1 for any range status other than 0 (noisy, weak signal, out of bounds, wraparound), so bad readings were never used. But each one cleared the 3-sample filter: ground went "not enough samples" for ~100 ms and a drop being detected was lost. Now a rejected reading is just skipped. The ground reads INVALID only after `DOWNWARD_STALE_MS` (200 ms) without a good reading, and the filter restarts after such a gap.
+- **Beam width (ROI) kept at the full 16×16 SPADs (~27°).** A narrower beam would sharpen step edges, but it collects less light. Measured worn, standing, same floor: 8×8 ~760 kcps, **100 % rejected** (signal fail); 12×12 ~1780 kcps, 0 % rejected; 16×16 ~2890 kcps, 0 % rejected. 12×12 gains ~25 % in footprint for ~40 % less signal, with dark floors untested. Since missing floor readings are silent, margin wins. `DOWNWARD_ROI_SPADS` can be set to 12 if the walking test shows drops detected late (then recalibrate).
+

@@ -91,6 +91,15 @@
 #define DOWNWARD_TIMING_BUDGET_MS 33
 #define DOWNWARD_INTERMEASUREMENT_MS 36  // must be >= timing budget
 #define DOWNWARD_STALE_MS 200
+// Receiving area in SPADs per side (4-16). The default 16x16 is a ~27 deg cone: on
+// the slanted floor it covers an oval about half a metre long, so near a step edge
+// it blends the floor before and after the edge and the drop shows up late and
+// smeared. A smaller area gives a sharper edge but less signal back. Measured worn
+// (2026-12-04): 8x8 -> ~760 kcps, every reading rejected (signal fail); 12x12 ->
+// ~1780 kcps, 0 rejected; 16x16 -> ~2890 kcps, 0 rejected. Kept at 16 for margin on
+// dark floors; try 12 if drops are detected late. Changing this changes the
+// measured floor distance: redo the 2-step ground calibration.
+#define DOWNWARD_ROI_SPADS 16
 
 // Default baseline (flat floor distance when worn). The app's "Calibrate ground"
 // replaces it with a measured value, saved in flash (plan §6.4).
@@ -288,6 +297,9 @@ float dbgGyroX = 0, dbgGyroY = 0, dbgGyroZ = 0;
 uint8_t dbgDownStatus = 0;
 uint16_t dbgDownSignal = 0;
 uint16_t dbgDownAmbient = 0;
+// Good / rejected downward readings since the last debug line.
+uint16_t dbgDownGood = 0;
+uint16_t dbgDownRejected = 0;
 
 // Readable line every DEBUG_PRINT_EVERY packets (4 x 50 ms = 5 lines/s).
 #define DEBUG_PRINT_EVERY 4
@@ -1082,6 +1094,13 @@ bool initializeDownwardSensor() {
     Serial.println("Downward inter-measurement period failed (continuing with default)");
   }
 
+  if (downwardSensor.VL53L1X_SetROI(DOWNWARD_ROI_SPADS, DOWNWARD_ROI_SPADS) != 0) {
+    Serial.println("Downward ROI failed (continuing with the full 16x16)");
+  }
+  uint16_t roiX = 0, roiY = 0;
+  downwardSensor.VL53L1X_GetROI_XY(&roiX, &roiY);
+  Serial.printf("Downward ROI %ux%u SPADs\n", roiX, roiY);
+
   if (!downwardSensor.startRanging()) {
     Serial.println("Downward ranging failed!");
     return false;
@@ -1375,21 +1394,32 @@ void readDownwardSensor() {
   downwardSensor.VL53L1X_GetSignalRate(&dbgDownSignal);
   downwardSensor.VL53L1X_GetAmbientRate(&dbgDownAmbient);
 #endif
+  // distance() returns -1 unless the range status is 0 (valid): noisy (1), weak
+  // signal (2), out of bounds (4) and wraparound (7) readings never get here.
   int16_t distance = downwardSensor.distance();
   downwardSensor.clearInterrupt();
 
+  // A rejected reading is skipped; the filter keeps its good samples. The ground
+  // only becomes INVALID (in sendPacket) after DOWNWARD_STALE_MS without a good one.
   if (distance <= 0 || distance >= 4000) {
-    groundRawMm = 0;
-    haveDownwardValid = false;
-    if (!groundDetectionPaused) {
-      resetGroundFilter();
-    }
+#if DEBUG_SERIAL
+    dbgDownRejected++;
+#endif
     return;
+  }
+#if DEBUG_SERIAL
+  dbgDownGood++;
+#endif
+
+  // After a gap with no good reading the old samples are from somewhere else.
+  unsigned long now = millis();
+  if (haveDownwardValid && now - lastDownwardValid > DOWNWARD_STALE_MS && !groundDetectionPaused) {
+    resetGroundFilter();
   }
 
   // Raw distance is always reported, even when paused.
   groundRawMm = (uint16_t)distance;
-  lastDownwardValid = millis();
+  lastDownwardValid = now;
   haveDownwardValid = true;
 
   if (calibrating) addCalibrationSample((uint16_t)distance);
@@ -1475,9 +1505,11 @@ void sendPacket() {
   // One readable line with every input, 5 times a second. 0 mm / "--" = no valid reading.
   if (++debugPacketCount >= DEBUG_PRINT_EVERY) {
     debugPacketCount = 0;
-    Serial.printf("          DOWN status=%u signal=%u ambient=%u kcps | lean=%5.1f deg surface=%5d mm%s\n",
-                  dbgDownStatus, dbgDownSignal, dbgDownAmbient, currentLeanDeg, lastGroundHeightMm,
-                  tiltModelValid ? "" : " (no tilt model)");
+    Serial.printf("          DOWN status=%u signal=%u ambient=%u kcps good=%u rejected=%u | lean=%5.1f deg surface=%5d mm%s\n",
+                  dbgDownStatus, dbgDownSignal, dbgDownAmbient, dbgDownGood, dbgDownRejected,
+                  currentLeanDeg, lastGroundHeightMm, tiltModelValid ? "" : " (no tilt model)");
+    dbgDownGood = 0;
+    dbgDownRejected = 0;
     Serial.printf("[%6.1fs] FWD L=%4u C=%4u R=%4u mm %2uHz %s| DOWN raw=%4u avg=%4u base=%4u %-7s %s%s| "
                   "MPU acc=%6d %6d %6d gyro=%6.1f %6.1f %6.1f dps angle=%5.1f %-8s %s%s%s| BLE %s\n",
                   now / 1000.0f,
