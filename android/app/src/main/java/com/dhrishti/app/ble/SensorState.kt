@@ -22,6 +22,8 @@ enum class LinkState {
  * @param commandsReady the unit has a command characteristic and its replies are subscribed
  *   (false with older firmware: no ground calibration).
  * @param groundBaselineMm the unit's current ground baseline, once it has reported it.
+ * @param profileSupported the unit sends the forward profile (stairs detection; newer firmware).
+ * @param profile the latest forward profile, received at [profileAtMs].
  */
 data class SensorState(
     val link: LinkState = LinkState.IDLE,
@@ -31,6 +33,9 @@ data class SensorState(
     val packetsPerSecond: Int = 0,
     val commandsReady: Boolean = false,
     val groundBaselineMm: Int? = null,
+    val profileSupported: Boolean = false,
+    val profile: ForwardProfile? = null,
+    val profileAtMs: Long = 0,
 ) {
     /** Stale: not connected, no packet yet, or no packet for more than [STALE_MS]. */
     fun isStale(nowMs: Long): Boolean =
@@ -38,6 +43,10 @@ data class SensorState(
 
     /** The packet, only if it is fresh. Everything that drives alerts should use this. */
     fun freshPacket(nowMs: Long): SensorPacket? = if (isStale(nowMs)) null else packet
+
+    /** The forward profile, only if the link is up and it is no older than [STALE_MS]. */
+    fun freshProfile(nowMs: Long): ForwardProfile? =
+        if (link == LinkState.CONNECTED && profile != null && nowMs - profileAtMs <= STALE_MS) profile else null
 
     companion object {
         const val STALE_MS = 500L

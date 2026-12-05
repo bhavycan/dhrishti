@@ -10,6 +10,7 @@ class ResourcePhrases(context: Context) : Phrases {
 
     override val stepDown: String = res.getString(R.string.say_step_down)
     override val stepUp: String = res.getString(R.string.say_step_up)
+    override val stairsUp: String = res.getString(R.string.say_stairs_up)
     override val blockedAhead: String = res.getString(R.string.say_blocked)
     override val obstacle: String = res.getString(R.string.say_obstacle)
     override val veryClose: String = res.getString(R.string.say_very_close)

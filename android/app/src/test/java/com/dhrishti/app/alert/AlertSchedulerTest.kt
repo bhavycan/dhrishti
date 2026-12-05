@@ -354,6 +354,63 @@ class AlertSchedulerTest {
         assertEquals(listOf("Chair, left, 0.5 meters", "Obstacle, center, 1 meter"), said)
     }
 
+    // ------------------------------------------------------------------ stairs up (forward profile)
+
+    @Test
+    fun stairsUpSaidOnceWhileTheyLast() {
+        val h = Harness()
+        h.s.stairsUpAhead = true
+        assertEquals(listOf("Stairs up ahead"), h.packets(packet(), n = 1))
+        h.finishSpeech()
+        assertTrue(h.packets(packet(), n = 100).isEmpty()) // 5 s: not again
+    }
+
+    @Test
+    fun stairsUpRepeatsAfterTenSeconds() {
+        val h = Harness()
+        h.s.stairsUpAhead = true
+        h.packets(packet())
+        h.finishSpeech()
+        val said = h.packets(packet(), n = 200) // 10 s
+        assertEquals(listOf("Stairs up ahead"), said)
+    }
+
+    @Test
+    fun stairsUpRearmsAfterOneSecondGone() {
+        val h = Harness()
+        h.s.stairsUpAhead = true
+        h.packets(packet())
+        h.finishSpeech()
+        h.s.stairsUpAhead = false
+        h.packets(packet(), n = 22) // 1.1 s gone
+        h.s.stairsUpAhead = true
+        assertEquals(listOf("Stairs up ahead"), h.packets(packet()))
+    }
+
+    @Test
+    fun stairsUpNotSaidWhenNotDetected() {
+        val h = Harness()
+        assertTrue(h.packets(packet(), n = 20).isEmpty())
+    }
+
+    @Test
+    fun stairsUpInsteadOfCenterObstacle() {
+        val h = Harness()
+        h.s.stairsUpAhead = true
+        val said = h.packets(packet(center = 1200), n = 3).toMutableList()
+        h.finishSpeech()
+        said += h.packets(packet(center = 1200), n = 20)
+        assertEquals(listOf("Stairs up ahead"), said)
+    }
+
+    @Test
+    fun staleSensorClearsStairsUp() {
+        val h = Harness()
+        h.s.stairsUpAhead = true
+        h.s.onSensorStale()
+        assertNull(h.poll())
+    }
+
     // ------------------------------------------------------------------ object names switch
 
     @Test

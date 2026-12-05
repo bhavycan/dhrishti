@@ -9,6 +9,7 @@ import com.dhrishti.app.ble.Zone
 interface Phrases {
     val stepDown: String
     val stepUp: String
+    val stairsUp: String
     val blockedAhead: String
     val obstacle: String
     val veryClose: String
@@ -31,6 +32,7 @@ interface Phrases {
 object EnglishPhrases : Phrases {
     override val stepDown = "Step down ahead"
     override val stepUp = "Step up ahead"
+    override val stairsUp = "Stairs up ahead"
     override val blockedAhead = "Blocked ahead"
     override val obstacle = "Obstacle"
     override val veryClose = "very close"

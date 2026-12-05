@@ -8,6 +8,9 @@
     <string name="say_nav_stopped">Navigation stopped</string>
     <string name="say_object_names_on">Object names on</string>
     <string name="say_object_names_off">Object names off. Sensor only.</string>
+    <string name="say_stairs_on">Stairs detection on</string>
+    <string name="say_stairs_off">Stairs detection off</string>
+    <string name="say_stairs_no_firmware">Stairs detection needs newer sensor firmware.</string>
     <string name="say_sensor_connected">Sensor connected</string>
     <string name="say_sensor_disconnected">Sensor disconnected</string>
     <string name="say_sensor_not_connected">Sensor not connected</string>
@@ -36,6 +39,7 @@
     <!-- Alert phrases (AlertScheduler) -->
     <string name="say_step_down">Step down ahead</string>
     <string name="say_step_up">Step up ahead</string>
+    <string name="say_stairs_up">Stairs up ahead</string>
     <string name="say_blocked">Blocked ahead</string>
     <string name="say_obstacle">Obstacle</string>
     <string name="say_very_close">very close</string>
@@ -84,4 +88,11 @@
     <string name="button_calibrating">Calibrating… stand still</string>
     <string name="button_object_names_on">Object names: ON</string>
     <string name="button_object_names_off">Object names: OFF</string>
+    <string name="button_stairs_on">Stairs detection: ON</string>
+    <string name="button_stairs_off">Stairs detection: OFF</string>
+    <string name="status_stairs">Stairs: %1$s</string>
+    <string name="status_stairs_up">UP</string>
+    <string name="status_stairs_no">no</string>
+    <string name="status_stairs_detail">%1$s · slope %2$s · rows %3$d</string>
+    <string name="status_stairs_no_profile">no profile (sensor firmware too old)</string>
 </resources>

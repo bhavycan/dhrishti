@@ -25,6 +25,8 @@ import com.dhrishti.app.fusion.CameraFov
 import com.dhrishti.app.fusion.FusedObject
 import com.dhrishti.app.fusion.FusionEngine
 import com.dhrishti.app.fusion.SensorGeometry
+import com.dhrishti.app.stairs.StairAnalysis
+import com.dhrishti.app.stairs.StairDetector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,6 +59,13 @@ data class UiState(
     val calibrating: Boolean = false,
     /** Camera object names are spoken (button); off = sensor output only. */
     val objectNames: Boolean = false,
+    /** Stairs-up detection from the forward profile (button); off = not run. */
+    val stairsDetection: Boolean = false,
+    /** The unit sends the forward profile (newer firmware). */
+    val profileSupported: Boolean = false,
+    /** Latest frame's stairs analysis, and whether stairs up are confirmed (debug lines). */
+    val stairs: StairAnalysis? = null,
+    val stairsUp: Boolean = false,
 )
 
 /** One analysed frame, for the debug overlay. */
@@ -95,10 +104,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     @Volatile private var running = false
     @Volatile private var objectNames = false
+    @Volatile private var stairsDetection = false
+    private val stairDetector = StairDetector() // loop only
     private val pendingStable = AtomicReference<Pair<List<FusedObject>, Long>?>(null)
 
     // Loop-only state.
     private var lastPacketAtMs = -1L
+    private var lastProfileAtMs = -1L
+    private var stairsUp = false
     private var sensorWasFresh = false
     private var lastSpokenLink: LinkState? = null
     private var versionMismatchSpoken = false
@@ -136,6 +149,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     packetsPerSecond = s.packetsPerSecond,
                     groundBaselineMm = s.groundBaselineMm,
                     calibrating = calibration.active,
+                    profileSupported = s.profileSupported,
+                    stairs = stairDetector.last,
+                    stairsUp = stairsUp,
                 )
             }
         }
@@ -157,6 +173,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             tone.setTarget(null)
         }
         sensorWasFresh = fresh != null
+
+        // Forward profile -> stairs up (run only while the stairs detection button is on).
+        val profile = if (stairsDetection && fresh != null) s.freshProfile(now) else null
+        if (profile == null) {
+            stairDetector.reset()
+            stairsUp = false
+            lastProfileAtMs = -1
+        } else if (s.profileAtMs != lastProfileAtMs) {
+            lastProfileAtMs = s.profileAtMs
+            val up = stairDetector.update(profile)
+            if (up != stairsUp) Log.i("Stairs up: $up (${stairDetector.last})")
+            stairsUp = up
+        }
+        scheduler.stairsUpAhead = stairsUp
 
         // Camera -> scheduler (spoken only while the object names button is on).
         scheduler.objectNamesEnabled = objectNames
@@ -323,6 +353,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         lastSpokenLink = null
         versionMismatchSpoken = false
         lastPacketAtMs = -1
+        lastProfileAtMs = -1
+        stairsUp = false
+        stairDetector.reset()
         sensorWasFresh = false
         scheduler.reset()
         tracker.reset()
@@ -359,6 +392,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(objectNames = on) }
         say(if (on) R.string.say_object_names_on else R.string.say_object_names_off, flush = true)
         Log.i("Object names ${if (on) "on" else "off"}")
+    }
+
+    /** "Stairs detection" button (any thread): run the stairs-up detection, or not. */
+    fun setStairsDetection(on: Boolean) {
+        stairsDetection = on
+        _ui.update { it.copy(stairsDetection = on) }
+        say(if (on) R.string.say_stairs_on else R.string.say_stairs_off, flush = true)
+        val s = ble.state.value
+        if (on && running && s.link == LinkState.CONNECTED && !s.profileSupported) say(R.string.say_stairs_no_firmware)
+        Log.i("Stairs detection ${if (on) "on" else "off"}")
     }
 
     fun setDebugView(on: Boolean) {

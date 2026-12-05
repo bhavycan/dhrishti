@@ -53,6 +53,7 @@ class BleSensorClient(context: Context) {
     private var gatt: BluetoothGatt? = null
     /** Command characteristic (ground calibration); null with older firmware. */
     private var commandChar: BluetoothGattCharacteristic? = null
+    private var profileChar: BluetoothGattCharacteristic? = null
     private val replies = ConcurrentLinkedQueue<CommandReply>()
     private var rememberedAddress: String? = null
     /** Try a direct connect to [rememberedAddress] before scanning (once per drop). */
@@ -270,7 +271,8 @@ class BleSensorClient(context: Context) {
         }
         gatt = null
         commandChar = null
-        _state.update { it.copy(commandsReady = false) }
+        profileChar = null
+        _state.update { it.copy(commandsReady = false, profileSupported = false, profile = null) }
     }
 
     private fun onLinkLost(reason: String) {
@@ -319,6 +321,8 @@ class BleSensorClient(context: Context) {
                 }
                 commandChar = service.getCharacteristic(COMMAND_CHAR_UUID)
                 if (commandChar == null) Log.i("BLE: no command characteristic (older firmware), no ground calibration")
+                profileChar = service.getCharacteristic(PROFILE_CHAR_UUID)
+                if (profileChar == null) Log.i("BLE: no profile characteristic (older firmware), no stairs detection")
                 if (!enableNotifications(g, characteristic)) onLinkLost("CCCD write could not start")
             }
         }
@@ -332,21 +336,38 @@ class BleSensorClient(context: Context) {
                             Log.i("BLE notifications enabled")
                             reconnectAttempt = 0
                             setLink(LinkState.CONNECTED)
-                            // Next GATT operation only after this one completed.
+                            // Next GATT operation only after this one completed:
+                            // sensor -> command -> profile CCCD -> REPORT_BASELINE.
                             val c = commandChar
-                            if (c != null && !enableNotifications(g, c)) Log.w("BLE command CCCD write could not start")
+                            if (c != null) {
+                                if (!enableNotifications(g, c)) Log.w("BLE command CCCD write could not start")
+                            } else {
+                                enableProfile(g)
+                            }
                         } else {
                             onLinkLost("CCCD write failed: $status")
                         }
-                    COMMAND_CHAR_UUID ->
+                    COMMAND_CHAR_UUID -> {
                         if (status == BluetoothGatt.GATT_SUCCESS) {
                             Log.i("BLE command replies enabled")
                             _state.update { it.copy(commandsReady = true) }
-                            sendCommand(CommandReply.Command.REPORT_BASELINE)
                         } else {
                             // Not fatal: sensing works, only calibration is unavailable.
                             Log.w("BLE command CCCD write failed: $status")
                         }
+                        // The baseline request waits until the profile CCCD write is done.
+                        if (!enableProfile(g) && _state.value.commandsReady) sendCommand(CommandReply.Command.REPORT_BASELINE)
+                    }
+                    PROFILE_CHAR_UUID -> {
+                        if (status == BluetoothGatt.GATT_SUCCESS) {
+                            Log.i("BLE profile notifications enabled")
+                            _state.update { it.copy(profileSupported = true) }
+                        } else {
+                            // Not fatal: only stairs detection is unavailable.
+                            Log.w("BLE profile CCCD write failed: $status")
+                        }
+                        if (_state.value.commandsReady) sendCommand(CommandReply.Command.REPORT_BASELINE)
+                    }
                 }
             }
         }
@@ -368,6 +389,14 @@ class BleSensorClient(context: Context) {
         }
     }
 
+    /** Starts the profile CCCD write; false if there is no profile characteristic or it could not start. */
+    private fun enableProfile(g: BluetoothGatt): Boolean {
+        val p = profileChar ?: return false
+        if (enableNotifications(g, p)) return true
+        Log.w("BLE profile CCCD write could not start")
+        return false
+    }
+
     /** @return false if the CCCD is missing or the write could not start. */
     private fun enableNotifications(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic): Boolean {
         g.setCharacteristicNotification(characteristic, true)
@@ -387,7 +416,18 @@ class BleSensorClient(context: Context) {
         when (characteristic.uuid) {
             SENSOR_CHAR_UUID -> onPacketBytes(value)
             COMMAND_CHAR_UUID -> onCommandBytes(value)
+            PROFILE_CHAR_UUID -> onProfileBytes(value)
         }
+    }
+
+    private fun onProfileBytes(bytes: ByteArray) {
+        if (!running) return
+        val profile = ForwardProfile.parse(bytes)
+        if (profile == null) {
+            Log.w("Bad profile: ${bytes.size} bytes, version ${bytes.firstOrNull()}")
+            return
+        }
+        _state.update { it.copy(profile = profile, profileAtMs = SystemClock.elapsedRealtime()) }
     }
 
     private fun onCommandBytes(bytes: ByteArray) {
@@ -435,6 +475,7 @@ class BleSensorClient(context: Context) {
         val SERVICE_UUID: UUID = UUID.fromString("8f1c0001-6b3a-4d2e-9a11-3c5e7a9b0000")
         val SENSOR_CHAR_UUID: UUID = UUID.fromString("8f1c0002-6b3a-4d2e-9a11-3c5e7a9b0000")
         val COMMAND_CHAR_UUID: UUID = UUID.fromString("8f1c0003-6b3a-4d2e-9a11-3c5e7a9b0000")
+        val PROFILE_CHAR_UUID: UUID = UUID.fromString("8f1c0004-6b3a-4d2e-9a11-3c5e7a9b0000")
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         private const val DIRECT_CONNECT_TIMEOUT_MS = 2_500L

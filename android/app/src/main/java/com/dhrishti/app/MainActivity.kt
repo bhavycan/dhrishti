@@ -98,6 +98,7 @@ class MainActivity : ComponentActivity() {
                     onDebugViewChange = vm::setDebugView,
                     onCalibrateGround = vm::calibrateGround,
                     onObjectNamesChange = vm::setObjectNames,
+                    onStairsDetectionChange = vm::setStairsDetection,
                     debugContent = { DebugOverlay(previewView, overlay) },
                 )
             }

@@ -193,6 +193,7 @@ const float BACKWARD_Z = 5925.38;
 #define SERVICE_UUID "8f1c0001-6b3a-4d2e-9a11-3c5e7a9b0000"
 #define SENSOR_CHAR_UUID "8f1c0002-6b3a-4d2e-9a11-3c5e7a9b0000"
 #define COMMAND_CHAR_UUID "8f1c0003-6b3a-4d2e-9a11-3c5e7a9b0000"
+#define PROFILE_CHAR_UUID "8f1c0004-6b3a-4d2e-9a11-3c5e7a9b0000"
 
 #define PACKET_INTERVAL_MS 50  // 20 Hz, sent whether or not data changed
 
@@ -213,6 +214,7 @@ Adafruit_VL53L1X downwardSensor;
 
 NimBLECharacteristic* sensorCharacteristic = nullptr;
 NimBLECharacteristic* commandCharacteristic = nullptr;
+NimBLECharacteristic* profileCharacteristic = nullptr;
 volatile bool bleConnected = false;
 // Command byte written by the app; set on the BLE task, handled in loop().
 volatile int pendingCommand = -1;
@@ -420,6 +422,11 @@ void initializeBLE() {
   uint8_t initial[COMMAND_REPLY_SIZE];
   packCommandReply(CMD_REPORT_BASELINE, CMD_OK, groundBaselineMm, initial);
   commandCharacteristic->setValue(initial, COMMAND_REPLY_SIZE);
+
+  // Vertical profile straight ahead, for the app's stairs-up detection (packet.h).
+  profileCharacteristic = service->createCharacteristic(
+    PROFILE_CHAR_UUID,
+    NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
   // NimBLE 2.x: the GATT server (and its services) start when advertising starts.
 
   // A 128-bit UUID plus the name do not fit in 31 bytes: UUID goes in the
@@ -1017,6 +1024,30 @@ void printForwardGrid() {
 }
 #endif
 
+// Nearest valid zone of the center columns for each view row (0 = top), all 8 rows,
+// with the signed lean, to the app (stairs-up detection). Every forward frame.
+void sendForwardProfile() {
+  if (!bleConnected || profileCharacteristic == nullptr) return;
+
+  uint16_t rowsMm[8] = { 0 };
+  for (int row = 0; row < 8; row++) {
+    for (int col = 0; col < 8; col++) {
+      int c = viewCol(col);
+      if (c < 3 || c > 4) continue;
+      int index = row * 8 + col;
+      if (!zoneValid(index)) continue;
+      uint16_t distance = (uint16_t)forwardData.distance_mm[index];
+      uint16_t& slot = rowsMm[viewRow(row)];
+      if (slot == 0 || distance < slot) slot = distance;
+    }
+  }
+
+  uint8_t buffer[PROFILE_SIZE];
+  packForwardProfile(mpuIsValid(millis()), currentLeanDeg, rowsMm, buffer);
+  profileCharacteristic->setValue(buffer, PROFILE_SIZE);
+  profileCharacteristic->notify();
+}
+
 void readForwardSensor() {
   if (!selectMuxChannel(FORWARD_CHANNEL)) {
     DBG("Forward channel selection failed\n");
@@ -1058,6 +1089,8 @@ void readForwardSensor() {
   zoneRightMm = right.robustMin();
   lastForwardFrame = millis();
   haveForwardFrame = true;
+
+  sendForwardProfile();
 
 #if DEBUG_SERIAL
   forwardFramesThisSecond++;

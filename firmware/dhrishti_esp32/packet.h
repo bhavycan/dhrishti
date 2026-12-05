@@ -104,3 +104,28 @@ static inline void packCommandReply(uint8_t command, uint8_t status, uint16_t ba
   out[1] = status;
   putU16(out, 2, baselineMm);
 }
+
+// ---------------------------------------------------------------------------
+// Forward profile characteristic: NOTIFY, after each forward frame (~15 Hz).
+// The vertical profile straight ahead, for the app's stairs-up detection:
+//   [0] PROFILE_VERSION  [1] flags (bit 0: lean valid)  [2..3] int16 lean x10
+//   [4..19] 8 x uint16 distance in mm, view row 0 (top) first; 0 = no valid zone.
+// Each row's distance is the nearest valid zone of the center columns (view 3-4),
+// all 8 rows (also the floor row the obstacle zones skip). Lean is the signed
+// forward(+)/backward(-) lean from STANDING in degrees (MPU6050).
+// Update android/.../ble/ForwardProfile.kt + its unit test together with this.
+// ---------------------------------------------------------------------------
+#define PROFILE_VERSION 1
+#define PROFILE_SIZE 20
+#define PROFILE_FLAG_LEAN_VALID (1 << 0)
+
+static inline void packForwardProfile(bool leanValid, float leanDeg, const uint16_t rowsMm[8],
+                                      uint8_t out[PROFILE_SIZE]) {
+  out[0] = PROFILE_VERSION;
+  out[1] = leanValid ? PROFILE_FLAG_LEAN_VALID : 0;
+  float lean10 = leanDeg * 10.0f;
+  if (lean10 > 32767.0f) lean10 = 32767.0f;
+  if (lean10 < -32768.0f) lean10 = -32768.0f;
+  putU16(out, 2, (uint16_t)(int16_t)lean10);
+  for (int r = 0; r < 8; r++) putU16(out, 4 + 2 * r, rowsMm[r]);
+}

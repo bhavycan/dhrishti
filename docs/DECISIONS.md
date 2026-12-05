@@ -138,3 +138,15 @@ The plan marks this [STRETCH]; the user asked for it ahead of the rest because o
 - **"Object names: OFF / ON" button** on the main screen. **OFF (default at every app start):** only the sensors speak and beep (tones, obstacles, "Blocked ahead", ground). **ON:** the camera's object names are spoken as before ("Person, center, 1 meter").
 - YOLO keeps running while OFF (debug overlay, camera watchdog); only its speech is off. While OFF a camera object no longer hides the sensor's "Obstacle" alert for its zone, so nothing goes unsaid. Pressing the button says "Object names on" / "Object names off. Sensor only."
 - Not saved between app starts, so it always starts sensor-only.
+
+## Stairs-up detection from the forward sensor rows (2026-12-05, at the user's request)
+- **Idea (user's):** stairs going up show in the forward 8×8 sensor as distances that grow row by row; the downward beam sees them late and can't tell stairs from a box.
+- **Firmware:** new notify characteristic `8f1c0004` (`packForwardProfile`, packet.h): after each forward frame, the nearest valid zone of the center columns (view 3–4) for all 8 rows, top first, plus the signed lean ×10 and an MPU-valid flag. 20 bytes, ~15 Hz. The main 20-byte packet is unchanged; older apps ignore the new characteristic.
+- **App (`stairs/StairDetector`):** each row's distance + row angle (45° / 8 rows) + lean gives a point (distance ahead, height). Rows above +9° are left out (ceiling). From the lowest valid row upward until a gap, fit a straight line: **stairs up** if it rises 20–50°, the points span ≥ 300 mm ahead, ≥ 3 rows, RMS ≤ 120 mm, in 3 frames in a row. Flat floor stays level however you lean, a wall/person has no depth span, furniture is a jump.
+  - Simulated (ray-traced 170/280 mm steps, sensor 1.3 m): stairs 0.3–2 m ahead, lean −5…+8° → slope 31–33°, RMS 26–51 mm. Flat floor leaning 15° → 0°. Wall, low wall, drop, 8° ramp → not stairs.
+  - Assumes the forward sensor points level (`FORWARD_PITCH_DEG` = 0) and reports radial distances; a few degrees off only tilts the slope by that much. No decision without the MPU (lean).
+- **Alert:** "Stairs up ahead", P1, said once like a ground hazard (again every 10 s while it lasts, re-armed after 1 s gone); covers the center "Obstacle".
+- **Button "Stairs detection: OFF / ON"**, OFF at every app start; OFF = the detector doesn't run. Debug view shows `Stairs: UP/no · slope · rows`.
+
+### Not verified yet (needs hardware)
+- The firmware compiles but hasn't run; the app's button was checked on the phone (no sensor). Nothing has been tried on real stairs: the 20–50° window and the radial-distance assumption need checking there.

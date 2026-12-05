@@ -46,6 +46,13 @@ class AlertScheduler(private val phrases: Phrases) {
      */
     var objectNamesEnabled = true
 
+    /**
+     * Stairs going up ahead, from the forward profile (stairs detection button on, and
+     * already confirmed over a few frames). Set before each [poll]; spoken like a ground
+     * hazard: once, then every [GROUND_REPEAT_MS] while it lasts.
+     */
+    var stairsUpAhead = false
+
     private class Spoken(val atMs: Long, val band: Int)
 
     private val cooldowns = HashMap<String, Spoken>()
@@ -90,6 +97,7 @@ class AlertScheduler(private val phrases: Phrases) {
         groundStatus = null
         groundCount = 0
         zoneCount.fill(0)
+        stairsUpAhead = false
     }
 
     /** Stable, announceable (whitelisted) objects of the latest camera frame. */
@@ -129,11 +137,11 @@ class AlertScheduler(private val phrases: Phrases) {
      * step is announced at once; a shorter gap is sway, not a new step.
      */
     private fun rearmClearedGroundHazards(nowMs: Long) {
-        val present = groundStatus?.let { groundKey(it) }
+        val present = setOfNotNull(groundStatus?.let { groundKey(it) }, STAIRS_UP_KEY.takeIf { stairsUpAhead })
         val spoken = cooldowns.keys.filter { it.startsWith(GROUND_KEY_PREFIX) }
         for (key in spoken) {
             // Measured from the last time the hazard was seen (or said).
-            val lastSeen = if (key == present) nowMs else groundLastSeen[key] ?: cooldowns.getValue(key).atMs
+            val lastSeen = if (key in present) nowMs else groundLastSeen[key] ?: cooldowns.getValue(key).atMs
             groundLastSeen[key] = lastSeen
             if (nowMs - lastSeen >= GROUND_REARM_MS) {
                 cooldowns.remove(key)
@@ -174,6 +182,19 @@ class AlertScheduler(private val phrases: Phrases) {
                 val text = if (g == GroundStatus.DROP) phrases.stepDown else phrases.stepUp
                 out += Candidate(groundKey(g), text, Priority.P0, null, 0, GROUND_REPEAT_MS, hazard = g)
             }
+        }
+
+        // P1: stairs going up (forward profile). Covers the center obstacle: same thing.
+        if (stairsUpAhead) {
+            out += Candidate(
+                key = STAIRS_UP_KEY,
+                text = phrases.stairsUp,
+                priority = Priority.P1,
+                distanceMm = null,
+                band = 0,
+                cooldownMs = GROUND_REPEAT_MS,
+                alsoCovers = listOfNotNull(p?.zoneMm(Zone.CENTER)?.let { obstacleKey(Zone.CENTER) to obstacleBand(it) }),
+            )
         }
 
         // Named objects (camera), only if the frame is recent.
@@ -249,6 +270,8 @@ class AlertScheduler(private val phrases: Phrases) {
         private const val GROUND_KEY_PREFIX = "ground:"
 
         private fun groundKey(g: GroundStatus) = "$GROUND_KEY_PREFIX$g"
+
+        private const val STAIRS_UP_KEY = "${GROUND_KEY_PREFIX}STAIRS_UP"
 
         private fun obstacleKey(z: Zone) = "obs:$z"
 

@@ -62,6 +62,7 @@ fun MainScreen(
     onDebugViewChange: (Boolean) -> Unit = {},
     onCalibrateGround: () -> Unit = {},
     onObjectNamesChange: (Boolean) -> Unit = {},
+    onStairsDetectionChange: (Boolean) -> Unit = {},
     debugContent: @Composable () -> Unit = {},
 ) {
     val toggleLabel = stringResource(if (state.running) R.string.cd_stop else R.string.cd_start)
@@ -115,6 +116,14 @@ fun MainScreen(
         OutlinedButton(onClick = { onObjectNamesChange(!state.objectNames) }, modifier = Modifier.fillMaxWidth()) {
             Text(
                 stringResource(if (state.objectNames) R.string.button_object_names_on else R.string.button_object_names_off),
+                fontSize = 18.sp,
+            )
+        }
+
+        // Off: stairs-up detection (forward sensor rows) doesn't run.
+        OutlinedButton(onClick = { onStairsDetectionChange(!state.stairsDetection) }, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                stringResource(if (state.stairsDetection) R.string.button_stairs_on else R.string.button_stairs_off),
                 fontSize = 18.sp,
             )
         }
@@ -202,6 +211,21 @@ private fun StatusLines(state: UiState) {
                     extras,
                 ),
             )
+            if (state.stairsDetection) {
+                val a = state.stairs
+                val verdict = stringResource(if (state.stairsUp) R.string.status_stairs_up else R.string.status_stairs_no)
+                val detail = when {
+                    !state.profileSupported -> stringResource(R.string.status_stairs_no_profile)
+                    a == null -> verdict
+                    else -> stringResource(
+                        R.string.status_stairs_detail,
+                        verdict,
+                        a.slopeDeg?.let { "%.0f°".format(it) } ?: noData,
+                        a.points,
+                    )
+                }
+                StatusText(stringResource(R.string.status_stairs, detail), highlight = state.stairsUp)
+            }
         }
     }
 }
