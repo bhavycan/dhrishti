@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher icon: an eye (Dhrishti = sight) with the sensors' waves above and below.
+     Everything sits inside the 66dp adaptive-icon safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Sensing waves -->
+    <path
+        android:pathData="M35,41 Q54,21 73,41"
+        android:strokeColor="#B3FFC83D"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M35,67 Q54,87 73,67"
+        android:strokeColor="#B3FFC83D"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- Eye outline -->
+    <path
+        android:pathData="M29,54 Q54,32 79,54 Q54,76 29,54 Z"
+        android:strokeColor="#FFFFC83D"
+        android:strokeWidth="4"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <!-- Iris -->
+    <path
+        android:pathData="M54,54 m-9.5,0 a9.5,9.5 0 1,0 19,0 a9.5,9.5 0 1,0 -19,0"
+        android:fillColor="#FFFFC83D" />
+    <!-- Pupil -->
+    <path
+        android:pathData="M54,54 m-4.2,0 a4.2,4.2 0 1,0 8.4,0 a4.2,4.2 0 1,0 -8.4,0"
+        android:fillColor="#FF0A1730" />
+    <!-- Highlight -->
+    <path
+        android:pathData="M57.6,50.6 m-1.7,0 a1.7,1.7 0 1,0 3.4,0 a1.7,1.7 0 1,0 -3.4,0"
+        android:fillColor="#FFFFFFFF" />
+</vector>
