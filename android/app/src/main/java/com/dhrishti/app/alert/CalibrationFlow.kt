@@ -26,6 +26,11 @@ class CalibrationFlow {
         OK,
         /** Firmware without the lean step: baseline only (old behaviour). */
         OK_STANDING_ONLY,
+        /**
+         * The regular (MPU) stand step wasn't possible, so the unit's sensor-only fallback
+         * saved the baseline; no lean step, no tilt compensation.
+         */
+        OK_FALLBACK,
         NOT_STILL, NO_GROUND, UNSTABLE, OUT_OF_RANGE, UNSUPPORTED,
         /** Stand step saved, lean step failed. */
         LEAN_FAILED,
@@ -92,11 +97,14 @@ class CalibrationFlow {
         if (!reply.isFinal) return null
         return when {
             phase == Phase.WAIT_STAND && reply.command == Command.CALIBRATE_GROUND ->
-                if (reply.status == Status.OK) {
-                    enter(Phase.INSTRUCT_LEAN, nowMs)
-                    Step.LeanInstruction
-                } else {
-                    finish(standFailure(reply.status), reply.baselineMm)
+                when (reply.status) {
+                    Status.OK -> {
+                        enter(Phase.INSTRUCT_LEAN, nowMs)
+                        Step.LeanInstruction
+                    }
+                    // The unit couldn't use its MPU: the lean step would need it, skip it.
+                    Status.OK_FALLBACK -> finish(Outcome.OK_FALLBACK, reply.baselineMm)
+                    else -> finish(standFailure(reply.status), reply.baselineMm)
                 }
             phase == Phase.WAIT_LEAN && reply.command == Command.CALIBRATE_LEAN ->
                 finish(

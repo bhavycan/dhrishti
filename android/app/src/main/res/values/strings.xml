@@ -27,6 +27,7 @@
     <string name="say_calib_instruction">Calibrating ground. Stand straight and still.</string>
     <string name="say_calib_lean">Now lean slightly forward, and hold still.</string>
     <string name="say_calib_done">Ground calibrated</string>
+    <string name="say_calib_done_fallback">Ground calibrated without the tilt sensor</string>
     <string name="say_calib_lean_failed">Lean step failed. Lean forward a little, about ten degrees, then calibrate again.</string>
     <string name="say_calib_not_still">Calibration failed. Stand straight and still, then try again.</string>
     <string name="say_calib_no_ground">Calibration failed. No ground reading.</string>

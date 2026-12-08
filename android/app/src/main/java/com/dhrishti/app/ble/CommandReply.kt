@@ -29,6 +29,8 @@ data class CommandReply(
         UNKNOWN_COMMAND(6),
         /** Lean step: not leaning forward the right amount (about 5-20 degrees). */
         FAIL_LEAN(7),
+        /** Stand step saved by the unit's sensor-only fallback (MPU not usable): baseline only, no lean step. */
+        OK_FALLBACK(8),
         OTHER(-1),
     }
 

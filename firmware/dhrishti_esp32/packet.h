@@ -75,6 +75,8 @@ enum CommandStatus : uint8_t {
   CMD_FAIL_OUT_OF_RANGE = 5,  // average outside the plausible baseline range
   CMD_UNKNOWN = 6,            // unknown command byte
   CMD_FAIL_LEAN = 7,          // lean step: lean outside ~4-20 deg, or no stand step yet
+  CMD_OK_FALLBACK = 8,        // stand step saved by the sensor-only fallback (regular MPU
+                              // method not possible): baseline only, skip the lean step
 };
 
 static inline void putU16(uint8_t* b, int off, uint16_t v) {

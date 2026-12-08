@@ -86,6 +86,17 @@ class CalibrationFlowTest {
     }
 
     @Test
+    fun fallbackStandStepSkipsTheLeanStep() {
+        val f = standSent()
+        assertEquals(
+            Step.Done(CalibrationFlow.Result(Outcome.OK_FALLBACK, 1520)),
+            f.onReply(stand(Status.OK_FALLBACK, 1520), 4_000),
+        )
+        assertFalse(f.active)
+        assertEquals(Action.NONE, f.tick(8_000, speaking = false)) // no lean command
+    }
+
+    @Test
     fun noStandReplyTimesOut() {
         val f = standSent() // sent at 2000
         assertEquals(Action.NONE, f.tick(2_000 + CalibrationFlow.REPLY_TIMEOUT_MS - 1, speaking = false))

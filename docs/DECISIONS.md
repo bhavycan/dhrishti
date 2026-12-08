@@ -150,3 +150,13 @@ The plan marks this [STRETCH]; the user asked for it ahead of the rest because o
 
 ### Not verified yet (needs hardware)
 - The firmware compiles but hasn't run; the app's button was checked on the phone (no sensor). Nothing has been tried on real stairs: the 20–50° window and the radial-distance assumption need checking there.
+
+## Ground calibration: sensor-only fallback when the MPU can't be used (2026-12-08, at the user's request)
+- **Why:** the MPU6050 on the worn unit is unstable (drops out, all-zero data), and the stand step refused to run without it, so the ground baseline couldn't be set at all.
+- **Regular method first (unchanged):** "Calibrate ground" still runs the MPU-checked stand step (MPU valid, posture STANDING, not walking), then the lean step for tilt compensation.
+- **Fallback:** if the regular stand step isn't possible when the command arrives (MPU invalid, posture not STANDING, or walking reported), or stops being possible during the 2 s, the unit switches to a sensor-only stand step instead of failing. Stillness is then judged by the downward readings alone (the 2 s average must stay within 150 mm, `CALIBRATION_MAX_SPREAD_MM`, else "readings unsteady"). Only the baseline is saved. If an earlier regular calibration exists, its standing lean is kept (the wearer is assumed to stand as then) and its tilt model gets the new height. The serial log says why the fallback was used.
+- **Reply:** new status `CMD_OK_FALLBACK` (8). The app then skips the lean step (it needs the MPU) and says "Ground calibrated without the tilt sensor". Older apps would read status 8 as unsupported, so firmware and app go together.
+- **Trade-off:** without the MPU there is no tilt compensation: each ~1° of lean moves the downward reading by ~40 mm, so leaning can still look like a step or drop. Upright posture isn't checked in the fallback, so stand straight.
+
+### Not verified yet (needs hardware)
+- Firmware compiles; app unit tests pass. Not run on the unit yet.

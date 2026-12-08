@@ -234,6 +234,8 @@ uint16_t calibrationMin = 0xFFFF;
 uint16_t calibrationMax = 0;
 uint8_t calibrationCommand = 0;  // CMD_CALIBRATE_GROUND or CMD_CALIBRATE_LEAN
 float calibrationLeanSum = 0;
+uint16_t calibrationLeanCount = 0;  // samples taken while the MPU was valid
+bool calibrationFallback = false;   // stand step running sensor-only (see switchToFallbackCalibration)
 
 // Tilt model (from the 2-step calibration, saved in flash).
 bool haveStandLean = false;   // stand step done: standLeanDeg is the lean at the baseline
@@ -1200,9 +1202,27 @@ bool mpuIsValid(unsigned long now) {
   return mpuReady && lastMPUSuccess > 0 && now - lastMPUSuccess <= MPU_STALE_MS;
 }
 
-// Calibration only makes sense standing upright and still.
+// Regular stand step: the MPU confirms standing upright and still.
 bool standingStill() {
   return mpuIsValid(millis()) && currentPosture == POSTURE_STANDING && !walkingDetected && !groundDetectionPaused;
+}
+
+// Why the regular (MPU) stand step can't run now, for the log; null if it can.
+const char* regularCalibrationBlocker() {
+  if (!mpuIsValid(millis())) return "MPU invalid";
+  if (currentPosture != POSTURE_STANDING) return "MPU posture not STANDING";
+  if (walkingDetected) return "MPU reports walking";
+  return nullptr;
+}
+
+// FALLBACK stand step, used only when the regular one isn't possible (MPU missing,
+// dropping out, or unstable enough to say "not standing"): stillness is judged by the
+// downward readings alone (the spread check in updateCalibration), only the baseline is
+// saved, and detection compares distances with it (classifyGround).
+void switchToFallbackCalibration(const char* reason) {
+  if (calibrationFallback) return;
+  calibrationFallback = true;
+  Serial.printf("Regular ground calibration not possible (%s): sensor-only fallback\n", reason ? reason : "?");
 }
 
 // Lean step: held still in a slight forward lean (posture may read FORWARD).
@@ -1219,6 +1239,7 @@ const char* commandStatusName(uint8_t s) {
     case CMD_FAIL_UNSTABLE: return "FAILED (readings unsteady)";
     case CMD_FAIL_OUT_OF_RANGE: return "FAILED (out of range)";
     case CMD_FAIL_LEAN: return "FAILED (lean not 4-20 deg, or no stand step)";
+    case CMD_OK_FALLBACK: return "OK (sensor-only fallback, baseline only)";
     default: return "UNKNOWN COMMAND";
   }
 }
@@ -1265,6 +1286,8 @@ void startCalibration(uint8_t command) {
   calibrationMin = 0xFFFF;
   calibrationMax = 0;
   calibrationLeanSum = 0;
+  calibrationLeanCount = 0;
+  calibrationFallback = false;
   sendCommandReply(command, CMD_STARTED);
 }
 
@@ -1284,11 +1307,13 @@ void handleCommand() {
         sendCommandReply(CMD_CALIBRATE_GROUND, CMD_FAIL_NO_GROUND);
         break;
       }
-      if (!standingStill()) {
+      if (groundDetectionPaused) {
         sendCommandReply(CMD_CALIBRATE_GROUND, CMD_FAIL_MOVING);
         break;
       }
       startCalibration(CMD_CALIBRATE_GROUND);
+      // Regular (MPU) method if possible, else the sensor-only fallback.
+      if (!standingStill()) switchToFallbackCalibration(regularCalibrationBlocker());
       break;
 
     case CMD_CALIBRATE_LEAN:
@@ -1302,6 +1327,7 @@ void handleCommand() {
         break;
       }
       if (!heldStill()) {
+        if (!mpuIsValid(millis())) Serial.println("Lean step needs the MPU (invalid now)");
         sendCommandReply(CMD_CALIBRATE_LEAN, CMD_FAIL_MOVING);
         break;
       }
@@ -1316,12 +1342,16 @@ void handleCommand() {
 void addCalibrationSample(uint16_t distance) {
   calibrationSum += distance;
   calibrationCount++;
-  calibrationLeanSum += currentLeanDeg;
+  if (mpuIsValid(millis())) {  // a stale lean would corrupt the average
+    calibrationLeanSum += currentLeanDeg;
+    calibrationLeanCount++;
+  }
   if (distance < calibrationMin) calibrationMin = distance;
   if (distance > calibrationMax) calibrationMax = distance;
 }
 
-void finishStandCalibration(uint16_t mean, float lean) {
+// Saves the stand step (baseline + standing lean); the caller sends the reply.
+void saveStandCalibration(uint16_t mean, float lean) {
   groundBaselineMm = mean;
   standLeanDeg = lean;
   haveStandLean = true;
@@ -1343,7 +1373,22 @@ void finishStandCalibration(uint16_t mean, float lean) {
       Serial.println("Tilt model: no longer plausible, cleared (redo the lean step)");
     }
   }
-  sendCommandReply(CMD_CALIBRATE_GROUND, CMD_OK);
+}
+
+// Fallback stand step (no trustworthy lean): save the baseline. An earlier regular
+// calibration keeps its standing lean, assuming the wearer stands as then, so its tilt
+// model gets the new height; otherwise no stand lean is recorded and the lean step
+// stays unavailable until a regular stand step succeeds.
+void finishFallbackStandCalibration(uint16_t mean) {
+  if (haveStandLean) {
+    saveStandCalibration(mean, standLeanDeg);
+  } else {
+    groundBaselineMm = mean;
+    prefs.putUShort("gbase", groundBaselineMm);
+    Serial.printf("Stand step (fallback): %u samples, %u..%u mm, mean %u mm (no lean)\n",
+                  calibrationCount, calibrationMin, calibrationMax, mean);
+  }
+  sendCommandReply(CMD_CALIBRATE_GROUND, CMD_OK_FALLBACK);
 }
 
 void finishLeanCalibration(uint16_t mean, float lean) {
@@ -1378,7 +1423,12 @@ void updateCalibration() {
   if (!calibrating) return;
 
   bool lean = calibrationCommand == CMD_CALIBRATE_LEAN;
-  if (lean ? !heldStill() : !standingStill()) {
+  // The stand step falls back to sensor-only if the regular method breaks off partway
+  // (MPU dropped out or unstable); the lean step needs the MPU and fails instead.
+  if (!lean && !groundDetectionPaused && !calibrationFallback && !standingStill()) {
+    switchToFallbackCalibration(regularCalibrationBlocker());
+  }
+  if (lean ? !heldStill() : groundDetectionPaused) {
     calibrating = false;
     resetGroundFilter();
     sendCommandReply(calibrationCommand, CMD_FAIL_MOVING);
@@ -1399,15 +1449,28 @@ void updateCalibration() {
     return;
   }
   uint16_t mean = (uint16_t)(calibrationSum / calibrationCount);
-  float meanLean = calibrationLeanSum / calibrationCount;
   if (mean < BASELINE_MIN_MM || mean > BASELINE_MAX_MM) {
     Serial.printf("Calibration average %u mm out of range\n", mean);
     sendCommandReply(calibrationCommand, CMD_FAIL_OUT_OF_RANGE);
     return;
   }
 
-  if (lean) finishLeanCalibration(mean, meanLean);
-  else finishStandCalibration(mean, meanLean);
+  // Regular steps kept the MPU valid throughout (else: failed, or switched to fallback).
+  if (!lean && (calibrationFallback || calibrationLeanCount == 0)) {
+    finishFallbackStandCalibration(mean);
+    return;
+  }
+  if (calibrationLeanCount == 0) {  // lean step without a single valid lean
+    sendCommandReply(calibrationCommand, CMD_FAIL_MOVING);
+    return;
+  }
+  float meanLean = calibrationLeanSum / calibrationLeanCount;
+  if (lean) {
+    finishLeanCalibration(mean, meanLean);
+  } else {
+    saveStandCalibration(mean, meanLean);
+    sendCommandReply(CMD_CALIBRATE_GROUND, CMD_OK);
+  }
 }
 
 // =====================================================

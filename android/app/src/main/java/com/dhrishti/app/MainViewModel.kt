@@ -266,6 +266,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         when (result.outcome) {
                             CalibrationFlow.Outcome.OK,
                             CalibrationFlow.Outcome.OK_STANDING_ONLY -> R.string.say_calib_done
+                            CalibrationFlow.Outcome.OK_FALLBACK -> R.string.say_calib_done_fallback
                             CalibrationFlow.Outcome.NOT_STILL -> R.string.say_calib_not_still
                             CalibrationFlow.Outcome.NO_GROUND -> R.string.say_calib_no_ground
                             CalibrationFlow.Outcome.UNSTABLE -> R.string.say_calib_unstable

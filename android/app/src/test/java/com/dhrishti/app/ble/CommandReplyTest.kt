@@ -85,4 +85,13 @@ class CommandReplyTest {
         assertEquals(CommandReply.Status.FAIL_LEAN, bad.status)
         assertTrue(bad.isFinal)
     }
+
+    @Test
+    fun parsesFallbackStandReply() {
+        val r = CommandReply.parse(bytes(0x01, 0x08, 0x40, 0x06))!!
+        assertEquals(CommandReply.Command.CALIBRATE_GROUND, r.command)
+        assertEquals(CommandReply.Status.OK_FALLBACK, r.status)
+        assertEquals(0x0640, r.baselineMm)
+        assertTrue(r.isFinal)
+    }
 }
