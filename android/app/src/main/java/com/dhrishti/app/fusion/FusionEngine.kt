@@ -17,8 +17,15 @@ object CameraFov {
         return Math.toDegrees(2.0 * atan(side / (2.0 * focalMm)))
     }
 
+    /** Vertical FOV of the upright image: the other side of the sensor. */
+    fun verticalFovDeg(sensorWidthMm: Float, sensorHeightMm: Float, focalMm: Float, rotationDegrees: Int): Double =
+        horizontalFovDeg(sensorWidthMm, sensorHeightMm, focalMm, rotationDegrees + 90)
+
     /** Plan §7.5: S20 FE main camera in portrait, if the runtime value is unavailable. */
     const val DEFAULT_PORTRAIT_HFOV_DEG = 53.0
+
+    /** The same camera's vertical FOV in portrait (4:3: 2 atan(tan 26.5° x 4/3) = 67.2°). */
+    const val DEFAULT_PORTRAIT_VFOV_DEG = 67.2
 }
 
 /**
@@ -59,23 +66,42 @@ class SensorGeometry(
     }
 }
 
-/** A detection with where it is and, if the forward sensor sees it, how far. */
+/** A detection with where it is and, if known, how far. */
 data class FusedObject(
     val detection: Detection,
     val direction: Zone,
     /** Forward-sensor zones the box overlaps. */
     val sensorZones: Set<Zone>,
-    /** Minimum valid distance among [sensorZones]; null = unknown (never guessed from box size). */
+    /**
+     * Minimum valid distance among [sensorZones]; if the sensor has none, the camera-only
+     * floor estimate ([GroundDistance]) for objects standing on the floor; else null.
+     * Never guessed from box size.
+     */
     val distanceMm: Int?,
+    /** [distanceMm] is the camera estimate, not a sensor measurement. */
+    val distanceFromCamera: Boolean = false,
 ) {
     val label: String get() = detection.label
 }
 
-class FusionEngine(@Volatile var geometry: SensorGeometry) {
+class FusionEngine(
+    @Volatile var geometry: SensorGeometry,
+    @Volatile var ground: GroundDistance = GroundDistance(CameraFov.DEFAULT_PORTRAIT_VFOV_DEG),
+) {
 
-    /** @param packet a *fresh* sensor packet, or null if the sensor is stale/disconnected. */
-    fun fuse(detections: List<Detection>, imageWidth: Int, imageHeight: Int, packet: SensorPacket?): List<FusedObject> {
+    /**
+     * @param packet a *fresh* sensor packet, or null if the sensor is stale/disconnected.
+     * @param pitchDownDeg the phone camera's tilt below horizontal; null = unknown, no camera estimate.
+     */
+    fun fuse(
+        detections: List<Detection>,
+        imageWidth: Int,
+        imageHeight: Int,
+        packet: SensorPacket?,
+        pitchDownDeg: Double? = null,
+    ): List<FusedObject> {
         val g = geometry
+        val gd = ground
         val w = imageWidth.toFloat()
         return detections.map { d ->
             val x1 = d.box.left / w
@@ -84,8 +110,14 @@ class FusionEngine(@Volatile var geometry: SensorGeometry) {
                 val r = g.zoneRange(z)
                 minOf(x2, r.endInclusive) - maxOf(x1, r.start) > 0f
             }
-            val distance = packet?.let { p -> zones.mapNotNull { p.zoneMm(it) }.minOrNull() }
-            FusedObject(d, directionOf(x1, x2), zones, distance)
+            val sensorMm = packet?.let { p -> zones.mapNotNull { p.zoneMm(it) }.minOrNull() }
+            // The sensor measures; the camera only fills in where it has nothing.
+            val cameraMm = if (sensorMm == null && pitchDownDeg != null && GroundDistance.standsOnFloor(d.label)) {
+                gd.estimateMm(d.box.bottom, imageHeight, pitchDownDeg)
+            } else {
+                null
+            }
+            FusedObject(d, directionOf(x1, x2), zones, sensorMm ?: cameraMm, distanceFromCamera = cameraMm != null)
         }
     }
 

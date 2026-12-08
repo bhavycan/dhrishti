@@ -69,7 +69,8 @@ fun DebugOverlay(previewView: PreviewView, overlay: OverlayFrame?, modifier: Mod
                     color, Offset(b.left * sx, b.top * sy), Size(b.width * sx, b.height * sy),
                     style = Stroke(width = 4f),
                 )
-                val dist = f.distanceMm?.let { " %.1fm".format(it / 1000f) } ?: ""
+                // "~" = camera-only estimate, no "~" = forward sensor.
+                val dist = f.distanceMm?.let { " ${if (f.distanceFromCamera) "~" else ""}%.1fm".format(it / 1000f) } ?: ""
                 drawContext.canvas.nativeCanvas.drawText(
                     "${f.label} ${(f.detection.confidence * 100).toInt()}%$dist",
                     b.left * sx + 6f, (b.top * sy - 8f).coerceAtLeast(30f), text,

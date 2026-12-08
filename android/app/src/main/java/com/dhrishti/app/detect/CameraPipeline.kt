@@ -47,8 +47,8 @@ class CameraPipeline(private val context: Context, private val listener: Listene
         fun onFrame(frame: DetectionFrame)
         fun onDetectorReady(accelerator: String, inputSize: Int)
         fun onDetectorFailed(reason: String)
-        /** Horizontal FOV of the upright image, from Camera2 characteristics. */
-        fun onCameraHfov(hfovDeg: Double)
+        /** Horizontal and vertical FOV of the upright image, from Camera2 characteristics. */
+        fun onCameraFov(hfovDeg: Double, vfovDeg: Double)
     }
 
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread(r, "DhrishtiCamera") }
@@ -132,7 +132,7 @@ class CameraPipeline(private val context: Context, private val listener: Listene
 
             if (!reportedHfov) {
                 reportedHfov = true
-                cameraHfov(rotation)?.let(listener::onCameraHfov)
+                cameraFov(rotation)?.let { (h, v) -> listener.onCameraFov(h, v) }
             }
 
             val frameAgeMs = (SystemClock.elapsedRealtimeNanos() - image.imageInfo.timestamp) / 1_000_000
@@ -229,16 +229,20 @@ class CameraPipeline(private val context: Context, private val listener: Listene
 
     @SuppressLint("RestrictedApi")
     @OptIn(ExperimentalCamera2Interop::class)
-    private fun cameraHfov(rotation: Int): Double? = try {
+    /** (HFOV, VFOV) of the upright image, or null if Camera2 doesn't report it. */
+    private fun cameraFov(rotation: Int): Pair<Double, Double>? = try {
         val info = Camera2CameraInfo.from(camera?.cameraInfo ?: return null)
         val size = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
         val focal = info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
         if (size == null || focal == null || focal <= 0f) null
-        else CameraFov.horizontalFovDeg(size.width, size.height, focal, rotation).also {
-            Log.i("Camera sensor ${size.width}x${size.height} mm, f=$focal mm, rotation $rotation -> HFOV %.1f°".format(it))
+        else Pair(
+            CameraFov.horizontalFovDeg(size.width, size.height, focal, rotation),
+            CameraFov.verticalFovDeg(size.width, size.height, focal, rotation),
+        ).also { (h, v) ->
+            Log.i("Camera sensor ${size.width}x${size.height} mm, f=$focal mm, rotation $rotation -> HFOV %.1f°, VFOV %.1f°".format(h, v))
         }
     } catch (e: Exception) {
-        Log.w("Camera HFOV unavailable: $e")
+        Log.w("Camera FOV unavailable: $e")
         null
     }
 

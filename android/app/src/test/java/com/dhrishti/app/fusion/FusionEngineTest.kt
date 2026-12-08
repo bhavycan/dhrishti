@@ -123,6 +123,45 @@ class FusionEngineTest {
         assertNull(o.distanceMm)
     }
 
+    // --- camera-only distance (fallback) --------------------------------------------------
+
+    /** 6.0 x 4.5 mm sensor, 4.5 mm lens in portrait: tan(VFOV/2) = 2/3. Image 300 x 400. */
+    private val camEngine = FusionEngine(
+        SensorGeometry(cameraHfovDeg = 53.0),
+        GroundDistance(vfovDeg = CameraFov.verticalFovDeg(6.0f, 4.5f, 4.5f, 90), cameraHeightMm = 1300),
+    )
+
+    /** Box whose bottom is at image row 350: tan(angle) = 0.75 * 2/3 = 0.5 -> 2600 mm at level. */
+    private fun footDet(label: String, x1: Float, x2: Float) =
+        Detection(classId = 0, label = label, confidence = 0.9f, box = Box(x1 * 300, 150f, x2 * 300, 350f))
+
+    @Test
+    fun sensorDistanceWinsOverCamera() {
+        val o = camEngine.fuse(listOf(footDet("person", 0.45f, 0.55f)), 300, 400, packet(center = 1800), pitchDownDeg = 0.0).single()
+        assertEquals(1800, o.distanceMm)
+        assertFalse(o.distanceFromCamera)
+    }
+
+    @Test
+    fun cameraEstimatesWhenTheSensorHasNoDistance() {
+        // Outside the sensor's coverage.
+        val edge = camEngine.fuse(listOf(footDet("person", 0.00f, 0.08f)), 300, 400, packet(left = 700), pitchDownDeg = 0.0).single()
+        assertEquals(2600, edge.distanceMm)
+        assertTrue(edge.distanceFromCamera)
+        // Sensor disconnected.
+        val noSensor = camEngine.fuse(listOf(footDet("chair", 0.45f, 0.55f)), 300, 400, null, pitchDownDeg = 0.0).single()
+        assertEquals(2600, noSensor.distanceMm)
+        assertTrue(noSensor.distanceFromCamera)
+    }
+
+    @Test
+    fun noCameraEstimateWithoutTiltOrForObjectsOffTheFloor() {
+        assertNull(camEngine.fuse(listOf(footDet("person", 0.45f, 0.55f)), 300, 400, null, pitchDownDeg = null).single().distanceMm)
+        val light = camEngine.fuse(listOf(footDet("traffic light", 0.45f, 0.55f)), 300, 400, null, pitchDownDeg = 0.0).single()
+        assertNull(light.distanceMm)
+        assertFalse(light.distanceFromCamera)
+    }
+
     // --- path relevance ------------------------------------------------------------------
 
     @Test

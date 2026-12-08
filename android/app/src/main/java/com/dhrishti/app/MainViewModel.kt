@@ -24,6 +24,8 @@ import com.dhrishti.app.detect.StabilityTracker
 import com.dhrishti.app.fusion.CameraFov
 import com.dhrishti.app.fusion.FusedObject
 import com.dhrishti.app.fusion.FusionEngine
+import com.dhrishti.app.fusion.GroundDistance
+import com.dhrishti.app.fusion.PhoneTilt
 import com.dhrishti.app.fusion.SensorGeometry
 import com.dhrishti.app.stairs.StairAnalysis
 import com.dhrishti.app.stairs.StairDetector
@@ -89,6 +91,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val tone = ToneEngine()
     private val scheduler = AlertScheduler(ResourcePhrases(app))
     private val fusion = FusionEngine(SensorGeometry(CameraFov.DEFAULT_PORTRAIT_HFOV_DEG))
+    /** Phone camera tilt for the camera-only distance (fallback where the sensor has none). */
+    private val phoneTilt = PhoneTilt(app)
     private val tracker = StabilityTracker() // analysis thread only
     private val linkAnnouncer = LinkAnnouncer()
     private val cameraWatchdog = CameraWatchdog()
@@ -302,7 +306,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         cameraWatchdog.onFrame(now)
 
         val packet = ble.state.value.freshPacket(now)
-        val fused = fusion.fuse(frame.detections, frame.width, frame.height, packet)
+        val fused = fusion.fuse(frame.detections, frame.width, frame.height, packet, phoneTilt.pitchDownDeg(now))
         val stable = tracker.update(fused.filter { it.label in announced })
         pendingStable.set(stable to frame.capturedAtMs)
 
@@ -338,8 +342,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun onCameraHfov(hfovDeg: Double) {
+    fun onCameraFov(hfovDeg: Double, vfovDeg: Double) {
         fusion.geometry = SensorGeometry(hfovDeg)
+        fusion.ground = GroundDistance(vfovDeg)
     }
 
     // ------------------------------------------------------------------ controls
@@ -371,6 +376,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!cameraGranted) say(R.string.say_camera_permission)
         ble.start()
         tone.start()
+        phoneTilt.start()
         Log.i("Navigation started (camera=$cameraGranted)")
     }
 
@@ -381,6 +387,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         cameraWatchdog.stop()
         ble.stop()
         tone.stop()
+        phoneTilt.stop()
         _ui.update { it.copy(running = false, camera = CameraStatus.OFF, cameraFps = 0) }
         _overlay.value = null
         say(R.string.say_nav_stopped, flush = true)

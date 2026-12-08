@@ -46,7 +46,7 @@ class MainActivity : ComponentActivity() {
             override fun onFrame(frame: DetectionFrame) = vm.onFrame(frame)
             override fun onDetectorReady(accelerator: String, inputSize: Int) = vm.onDetectorReady(accelerator, inputSize)
             override fun onDetectorFailed(reason: String) = vm.onDetectorFailed(reason)
-            override fun onCameraHfov(hfovDeg: Double) = vm.onCameraHfov(hfovDeg)
+            override fun onCameraFov(hfovDeg: Double, vfovDeg: Double) = vm.onCameraFov(hfovDeg, vfovDeg)
         })
 
         setContent {

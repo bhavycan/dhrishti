@@ -160,3 +160,15 @@ The plan marks this [STRETCH]; the user asked for it ahead of the rest because o
 
 ### Not verified yet (needs hardware)
 - Firmware compiles; app unit tests pass. Not run on the unit yet.
+
+## Camera-only distance from floor geometry (2026-12-08, at the user's request)
+- **Why:** the forward sensor only covers the middle ~83% of the image (plan §7.5), and gives nothing while the unit is disconnected. Objects there had no distance.
+- **How (`fusion/GroundDistance`):** for an object standing on the floor, the bottom edge of its YOLO box is where it touches the floor. Its image row + the vertical FOV give the angle below the camera axis; adding the phone's tilt gives the angle below horizontal, and `distance = camera height / tan(angle)`. Camera height is fixed at 1300 mm (plan §1, `DEFAULT_CAMERA_HEIGHT_MM`; 10% off = 10% distance error). The vertical FOV comes from Camera2 at runtime like the HFOV (default 67.2° in portrait).
+- **Tilt (`fusion/PhoneTilt`):** the phone's own gravity sensor (accelerometer + low-pass if there is none), so it doesn't depend on the chest unit's MPU6050. Unknown if the phone is rolled > 20°, tilted > 45°, or the reading is older than 500 ms.
+- **The sensor wins:** the camera estimate is used only when no overlapped sensor zone has a distance. Debug overlay shows camera estimates with "~". Speech is the same ("Person, left, 2 meters").
+- **No estimate (null) when:** the class doesn't stand on the floor (traffic light, stop sign, umbrella, backpack, and non-announced classes); the box reaches the image bottom (foot cut off); the foot is less than 2° below horizontal; or the result is over 8 m.
+- **Effect:** side objects with a camera distance under 2 m now count as path-relevant (`isPathRelevant`), as sensor distances already did.
+- **Limits:** wrong for overhanging objects, on slopes and stairs, and if the box bottom isn't the foot (partly hidden objects).
+
+### Not verified yet (needs hardware)
+- Unit tests pass (geometry, tilt, fusion); not tried on the phone. To check: debug view, walk up to a person/chair at the image edge and compare "~" distances with a tape measure at 1, 2 and 4 m.
